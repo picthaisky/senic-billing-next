@@ -108,6 +108,9 @@ export const resources = {
         languageToThai: 'เปลี่ยนภาษาเป็นไทย',
         announcementRegionAria: 'ประกาศจากผู้ดูแลระบบ',
         dismissAnnouncement: 'ปิดประกาศ {{title}}',
+        announcementSeverityInfo: 'ประกาศ',
+        announcementSeverityWarning: 'คำเตือน',
+        announcementSeverityCritical: 'ประกาศสำคัญเร่งด่วน',
       },
       settings: {
         languageTitle: 'ภาษา (Language)',
@@ -1576,6 +1579,9 @@ export const resources = {
         languageToThai: 'Switch language to Thai',
         announcementRegionAria: 'Platform announcements',
         dismissAnnouncement: 'Dismiss announcement {{title}}',
+        announcementSeverityInfo: 'Notice',
+        announcementSeverityWarning: 'Warning',
+        announcementSeverityCritical: 'Urgent notice',
       },
       settings: {
         languageTitle: 'Language',

@@ -143,7 +143,7 @@ senic-billing-next/
 - `GET, POST /api/superadmin/plans`, `PUT /api/superadmin/plans/{id}` - จัดการราคาแพ็กเกจ (Subscription Plans)
 - `GET /api/superadmin/billing/stats`, `GET /api/superadmin/billing/invoices` - สถิติรายได้และใบแจ้งหนี้ค่าบริการ
 - `POST /api/superadmin/billing/invoices/{id}/mark-paid` - บันทึกรับชำระใบแจ้งหนี้ค่าบริการด้วยมือ
-- `GET, POST /api/superadmin/announcements`, `PUT, DELETE /api/superadmin/announcements/{id}` - ประกาศถึงทุก Tenant
+- `GET, POST /api/superadmin/announcements`, `PUT, DELETE /api/superadmin/announcements/{id}` - ประกาศถึงทุก Tenant (ประกาศที่มาจาก senic-tenants-platform แสดงแบบอ่านอย่างเดียว แก้ไข/ลบตอบ 409)
 
 > หมายเหตุ: `/api/admin/users` และ `/api/admin/roles` เป็นการจัดการผู้ใช้/สิทธิ์ **ภายในองค์กรของตนเอง** (Role Admin) ไม่ใช่ของ Super Admin
 
@@ -160,6 +160,9 @@ API สำหรับให้ **senic-tenants-platform** (ระบบกล�
 | `PUT` | `/tenants/{tenantId}/entitlement` | แทนที่ entitlement — เก็บเฉพาะ `version` ที่สูงกว่าเดิม |
 | `GET` | `/tenants/{tenantId}/usage` | ผู้ใช้ที่เปิดใช้งาน และจำนวนเอกสารเดือนนี้ (นับแบบเดียวกับการตรวจโควต้า) |
 | `POST` | `/tenants/{tenantId}/impersonation` | ออกลิงก์เข้าสู่ระบบอายุสั้น (ค่าเริ่มต้น 60 นาที) ให้ผู้ดูแลแพลตฟอร์ม |
+| `GET` | `/announcements` | ประกาศทั้งหมดที่ platform ส่งมา (ไม่รวมประกาศที่ Super Admin ของ Billing สร้างเอง) |
+| `PUT` | `/announcements/{announcementId}` | สร้าง/แทนที่ประกาศจาก platform — เก็บเฉพาะ `version` ที่สูงกว่าเดิม (ต่ำกว่าหรือเท่ากันไม่เปลี่ยนอะไร ตอบสิ่งที่เก็บอยู่) |
+| `DELETE` | `/announcements/{announcementId}` | ถอนประกาศ ตอบ 204 เสมอ (รวมถึง id ที่ไม่รู้จัก) |
 
 **การเข้าถึง (4 ชั้น):** (1) nginx ของทั้งสอง Frontend ตอบ 404 ให้ `/internal/` (2) Backend ตอบเฉพาะบน Internal Port (ค่าเริ่มต้น 8081 ซึ่งไม่ publish ออก host; บนพอร์ตนี้มีแค่ API นี้กับ `/health`) (3) ที่อยู่ผู้เรียก (TCP peer จริง ไม่ดู `X-Forwarded-For`) ต้องอยู่ใน `AllowedNetworks` (4) Header `X-Platform-Key` ต้องตรงกับ SHA-256 hash ที่ตั้งไว้ — ข้อ 2–3 ตอบ 404, ข้อ 4 ตอบ 401 ถ้าไม่ได้ตั้ง hash ไว้เลย API นี้ปิด (404 ทั้งหมด)
 ทุกการเขียนถูกบันทึกลง `AuditLogs` โดยชื่อผู้ใช้เป็น `platform:<X-Platform-Actor>`
@@ -183,6 +186,15 @@ Tenant เจ้าของแพลตฟอร์ม (`00000000-0000-0000-000
 > docker network create --subnet 172.30.0.0/24 senic-internal
 > ```
 > เพราะ job `deploy` ใน `.github/workflows/ci-cd.yml` ยิง Portainer webhook ทุกครั้งที่ push เข้า `main` — ถ้ายังไม่มี network นี้ `docker compose` จะหยุดด้วย "network senic-internal declared as external, but could not be found" และ image ใหม่จะไม่ถูก deploy (แม้ `EnforceEntitlements=false`)
+
+**ประกาศจาก platform (`supportsAnnouncements: true`):** เก็บในตาราง `PlatformAnnouncements` เดียวกับประกาศของ Super Admin แยกด้วยคอลัมน์ `Source` (`Local` = สร้างในหน้า Super Admin ของ Billing ซึ่งรวมทุกแถวที่มีอยู่ก่อน migration `AddPlatformAnnouncementSourceAndAudience`, `Platform` = ส่งมาจาก platform) พร้อม `PlatformVersion`, `AudiencePlanCodes` และ `AudienceTenantIds`
+
+- API ของ platform เห็นและแก้ไขได้เฉพาะแถว `Platform`; id ที่ชนกับประกาศ `Local` ตอบ 400 `validation_failed` และไม่แตะแถวนั้น ส่วนหน้า Super Admin (`/api/superadmin/announcements`) แสดงแถว `Platform` แบบอ่านอย่างเดียว (แก้ไข/ลบตอบ 409)
+- ตรวจ body ตาม schema เท่านั้น: `title` 1-200 และ `message` 1-2000 ตัวอักษร (นับเป็น code point) ห้ามมี NUL; ข้อความที่มีแต่ช่องว่างหรือขึ้นบรรทัดใหม่ถือว่าถูกต้องตาม `minLength: 1` จึงรับและเก็บตามที่ส่งมา
+- ผู้รับ: ทั้งสองรายการว่าง = ทุก Tenant; ไม่เช่นนั้น Tenant ต้องอยู่ใน `tenantIds` หรือ `planCode` ของ entitlement ปัจจุบันอยู่ใน `planCodes` (ไม่มี entitlement = ตรงได้เฉพาะ `tenantIds`) แสดงเมื่อ `startsAt <= ตอนนี้ < endsAt` (`endsAt` null = จนกว่าจะถอน); ประกาศ `Local` แสดงทุก Tenant ตามเงื่อนไขเดิม (`IsActive`, ช่วงวันที่รวมวันสิ้นสุด)
+- ผู้ใช้ Tenant ดึงจาก `GET /api/announcements/active` ซึ่งใช้ Tenant จาก JWT เท่านั้น และไม่ส่งรายชื่อผู้รับหรือผู้ส่งกลับไป; แบนเนอร์ (`frontend/src/components/layout/AnnouncementBanner.tsx`) แสดงหัวข้อ/ข้อความเป็นข้อความล้วน (ไม่ตีความ HTML, ขึ้นบรรทัดใหม่ด้วย `white-space: pre-line`) การปิดประกาศจาก platform จำต่อผู้ใช้ใน localStorage ด้วย id + version (แก้ไขแล้วจะแสดงอีกครั้ง) ส่วนประกาศ `Local` จำใน sessionStorage ด้วย id เหมือนเดิม
+- `DashboardLayout` เปิดค้างตลอด session จึงดึง `/api/announcements/active` ใหม่ทุก 5 นาทีขณะแท็บแสดงอยู่ และเมื่อกลับมาที่แท็บ (focus/visibilitychange) ประกาศที่ถูกถอน (DELETE), เปลี่ยนผู้รับ หรือเพิ่งถึง `startsAt` จึงมีผลโดยไม่ต้องรีโหลด; ประกาศที่เลย `endsAt` หายทันทีด้วย timer ฝั่ง client (platform ไม่รวม `endsAt`, `Local` รวม) ส่วน `startsAt` ให้ server ตัดสินเท่านั้น; การดึงเบื้องหลังข้ามไปเมื่อ token หมดอายุ เพื่อไม่ให้เป็นตัวที่ทำให้ผู้ใช้ถูก logout (`announcementDismissals.ts`: `watchAnnouncements`, `isInWindow`)
+- ทุกการเขียนบันทึก `AuditLogs` (`PlatformPutAnnouncement`, `PlatformDeleteAnnouncement`) ภายใต้ Tenant เจ้าของแพลตฟอร์ม
 
 **Tax ID:** คอลัมน์ `Tenants.TaxId` เก็บได้ 13 ตัวอักษรและห้ามซ้ำกันระหว่าง Tenant — `PUT /tenants/{tenantId}` ตัดขีดและช่องว่างออกก่อน (`0-1055-61234-56-7` → `0105561234567`), ยาวเกิน 13 ตอบ 400 `validation_failed`, ถ้า Tenant อื่นใช้เลขนี้อยู่แล้วตอบ 409 `tax_id_taken` (ทั้งตอนสร้างและตอนแก้ไข; ไม่เปลี่ยนแปลงอะไร)
 

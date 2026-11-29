@@ -34,7 +34,7 @@ namespace SenicBilling.Tests;
 /// the integration API of contracts/product-integration.v1.yaml, the entitlement service in
 /// legacy and snapshot mode, and the demo-login lock.
 /// </summary>
-public class PlatformIntegrationTests
+public partial class PlatformIntegrationTests
 {
     private const string ServiceKey = "k3y-for-tests-0123456789-abcdefghijklmnop";
     private const int InternalPort = 8081;
@@ -476,6 +476,7 @@ public class PlatformIntegrationTests
         Assert.True(capabilities.SupportsImpersonation);
         Assert.Equal("global", capabilities.OwnerLoginScope);
         Assert.True(capabilities.OneTenantPerTaxId);
+        Assert.True(capabilities.SupportsAnnouncements);
     }
 
     // ── integration API: upsert ─────────────────────────────────────────────

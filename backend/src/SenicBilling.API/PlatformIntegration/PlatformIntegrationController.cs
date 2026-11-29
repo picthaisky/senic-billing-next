@@ -17,12 +17,13 @@ namespace SenicBilling.API.PlatformIntegration;
 /// Access is decided by <see cref="PlatformAccessMiddleware"/> (internal port, address
 /// allow-list, service key), not by a user login, hence [AllowAnonymous].
 /// The platform-owner tenant is never visible here.
+/// The announcement operations are in PlatformIntegrationController.Announcements.cs.
 /// </summary>
 [Route("internal/platform/v1")]
 [AllowAnonymous]
 [PlatformAuthorized]
 [ApiExplorerSettings(IgnoreApi = true)]
-public class PlatformIntegrationController(
+public partial class PlatformIntegrationController(
     SenicBillingDbContext dbContext,
     JwtTokenService jwtTokenService,
     IEntitlementService entitlements,
@@ -54,7 +55,9 @@ public class PlatformIntegrationController(
         // Usernames are unique across the whole product and sign in on their own.
         OwnerLoginScope: "global",
         // Tenants.TaxId is unique: the tax id is printed as the seller's on tax documents.
-        OneTenantPerTaxId: true));
+        OneTenantPerTaxId: true,
+        // Shown as banners to tenant users; the product's own announcements are kept apart.
+        SupportsAnnouncements: true));
 
     // ── tenants ─────────────────────────────────────────────────────────────
 
@@ -397,7 +400,8 @@ public class PlatformIntegrationController(
     private ObjectResult TaxIdTaken() =>
         ProblemResult(409, "tax_id_taken", "The tax id is already used by another tenant in this product.");
 
-    private void AddAudit(Guid tenantId, string action, string entityName, string? oldValues, object newValues) =>
+    private void AddAudit(
+        Guid tenantId, string action, string entityName, string? oldValues, object newValues, string? entityId = null) =>
         dbContext.AuditLogs.Add(new AuditLog
         {
             Id = Guid.NewGuid(),
@@ -405,7 +409,7 @@ public class PlatformIntegrationController(
             Username = AuditUsername,
             Action = action,
             EntityName = entityName,
-            EntityId = tenantId.ToString(),
+            EntityId = entityId ?? tenantId.ToString(),
             OldValues = oldValues,
             NewValues = JsonSerializer.Serialize(newValues),
             Timestamp = DateTime.UtcNow

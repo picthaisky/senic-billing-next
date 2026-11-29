@@ -187,3 +187,26 @@ test('Phase 22 Admin Portal supports PWA manifest/sw/offline assets and mobile d
   assert.match(localeSrc, /closeMenuAria/);
   assert.match(localeSrc, /offlineBanner/);
 });
+
+test('Announcements from senic-tenants-platform are marked and read-only in the Super Admin console', () => {
+  const page = fs.readFileSync(path.join(adminSrc, 'pages', 'AnnouncementsPage.tsx'), 'utf8');
+  assert.match(page, /const isFromPlatform = \(item: AnnouncementItem\) => item\.source === 'Platform';/);
+  // Edit and delete buttons exist only on the branch for the console's own announcements.
+  const readOnlyBranch = page.indexOf('{isFromPlatform(item) ? (');
+  const ownBranch = page.indexOf(') : (', readOnlyBranch);
+  assert.ok(readOnlyBranch > 0 && ownBranch > readOnlyBranch, 'platform rows must branch away from the edit/delete buttons');
+  assert.ok(page.indexOf('onClick={() => openEdit(item)}') > ownBranch);
+  assert.ok(page.indexOf('onClick={() => handleDelete(item.id)}') > ownBranch);
+  assert.match(page, /t\.announcements\.platformReadOnlyNote/);
+  assert.match(page, /t\.announcements\.sourcePlatformBadge/);
+  assert.match(page, /if \(isFromPlatform\(item\)\) return;/);
+  // Plain text only.
+  assert.doesNotMatch(page, /dangerouslySetInnerHTML|innerHTML/);
+  assert.match(page, /whitespace-pre-line/);
+
+  const locale = fs.readFileSync(path.join(adminSrc, 'i18n', 'AdminLocaleContext.tsx'), 'utf8');
+  for (const key of ['sourcePlatformBadge', 'platformReadOnlyNote', 'versionLabel', 'audienceEveryone', 'audiencePlans', 'audienceTenants']) {
+    const count = locale.split(new RegExp(`\\b${key}:`)).length - 1;
+    assert.equal(count, 3, `${key} must be declared once and translated in th and en`);
+  }
+});

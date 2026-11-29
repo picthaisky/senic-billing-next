@@ -9,16 +9,19 @@ import FloatingAIChat from './FloatingAIChat';
 import { PwaStatusBanners } from '../pwa/PwaStatusBanners';
 import { useTranslation } from 'react-i18next';
 import { Outlet, useLocation } from 'react-router-dom';
-import { Megaphone, AlertTriangle, ShieldAlert, X } from 'lucide-react';
-
-interface ActiveAnnouncement {
-  id: string;
-  title: string;
-  message: string;
-  severity: 'Info' | 'Warning' | 'Critical' | string;
-}
-
-const DISMISSED_KEY = 'senic_dismissed_announcements';
+import AnnouncementBanner from './AnnouncementBanner';
+import {
+  isInWindow,
+  nextWindowChange,
+  readDismissed,
+  rememberDismissal,
+  sameAnnouncements,
+  timerDelay,
+  visibleAnnouncements as filterVisibleAnnouncements,
+  watchAnnouncements,
+  type ActiveAnnouncement,
+} from './announcementDismissals.ts';
+import { useAuthStore } from '../../store/useAuthStore';
 
 export default function DashboardLayout() {
   const { t } = useTranslation();
@@ -26,15 +29,11 @@ export default function DashboardLayout() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     return localStorage.getItem('sidebar_collapsed') === 'true';
   });
+  const userId = useAuthStore((state) => state.user?.id ?? null);
   const [announcements, setAnnouncements] = useState<ActiveAnnouncement[]>([]);
-  const [dismissedIds, setDismissedIds] = useState<string[]>(() => {
-    try {
-      const raw = sessionStorage.getItem(DISMISSED_KEY);
-      return raw ? (JSON.parse(raw) as string[]) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [dismissedKeys, setDismissedKeys] = useState<string[]>(() => readDismissed(userId));
+  // The time the banner was last checked against endsAt; moved on by the timer below.
+  const [now, setNow] = useState(() => Date.now());
 
   const toggleSidebar = () => {
     setSidebarCollapsed((prev) => {
@@ -51,33 +50,34 @@ export default function DashboardLayout() {
     };
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    apiClient
-      .get('/announcements/active')
-      .then((res) => {
-        if (active && res.data?.success && Array.isArray(res.data?.data)) {
-          setAnnouncements(res.data.data as ActiveAnnouncement[]);
-        }
-      })
-      .catch(() => {
-        // Non-blocking platform announcements fetch
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  // This layout stays mounted for the whole session, so the list is asked for again: every few
+  // minutes and when the tab comes back. A withdrawn (DELETE) or re-targeted announcement then goes
+  // away, and one whose startsAt has come shows, without the user reloading the page.
+  useEffect(
+    () =>
+      watchAnnouncements(
+        () =>
+          apiClient
+            .get('/announcements/active')
+            .then((res) =>
+              res.data?.success && Array.isArray(res.data?.data) ? (res.data.data as ActiveAnnouncement[]) : null
+            ),
+        (next) => setAnnouncements((prev) => (sameAnnouncements(prev, next) ? prev : next)),
+        { doc: document, win: window, token: () => useAuthStore.getState().token }
+      ),
+    []
+  );
 
-  const dismissAnnouncement = (id: string) => {
-    setDismissedIds((prev) => {
-      const next = prev.includes(id) ? prev : [...prev, id];
-      try {
-        sessionStorage.setItem(DISMISSED_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore storage quota issues
-      }
-      return next;
-    });
+  // Hides an announcement the moment its endsAt passes, also between two refetches.
+  useEffect(() => {
+    const next = nextWindowChange(announcements, now);
+    if (next === null) return undefined;
+    const timer = window.setTimeout(() => setNow(Date.now()), timerDelay(next, Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [announcements, now]);
+
+  const dismissAnnouncement = (item: ActiveAnnouncement) => {
+    setDismissedKeys((prev) => rememberDismissal(item, userId, prev));
   };
 
   const getPageTitle = () => {
@@ -105,26 +105,10 @@ export default function DashboardLayout() {
     return 'Senic Billing Next';
   };
 
-  const visibleAnnouncements = announcements.filter((a) => !dismissedIds.includes(a.id));
-
-  const getSeverityStyles = (severity: string) => {
-    if (severity === 'Critical') {
-      return {
-        wrapper: 'bg-rose-500/10 border-rose-500/30 text-rose-800 dark:text-rose-200',
-        Icon: ShieldAlert,
-      };
-    }
-    if (severity === 'Warning') {
-      return {
-        wrapper: 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200',
-        Icon: AlertTriangle,
-      };
-    }
-    return {
-      wrapper: 'bg-blue-500/10 border-blue-500/30 text-blue-800 dark:text-blue-200',
-      Icon: Megaphone,
-    };
-  };
+  const visibleAnnouncements = filterVisibleAnnouncements(
+    announcements.filter((item) => isInWindow(item, now)),
+    dismissedKeys
+  );
 
   return (
     <div className="min-h-screen dashboard-root">
@@ -139,35 +123,7 @@ export default function DashboardLayout() {
         <main className="app-main-content flex-1">
           <div className="app-page-container animate-fade-in-up">
             <PwaStatusBanners />
-            {visibleAnnouncements.length > 0 && (
-              <div className="space-y-2 mb-5" role="region" aria-label={t('header.announcementRegionAria')}>
-                {visibleAnnouncements.map((item) => {
-                  const { wrapper, Icon } = getSeverityStyles(item.severity);
-                  return (
-                    <div
-                      key={item.id}
-                      className={`rounded-xl border px-4 py-3 flex items-start justify-between gap-3 ${wrapper}`}
-                    >
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        <Icon size={18} className="shrink-0 mt-0.5" />
-                        <div className="text-sm leading-snug">
-                          <span className="font-semibold mr-1.5">{item.title}:</span>
-                          <span>{item.message}</span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => dismissAnnouncement(item.id)}
-                        aria-label={t('header.dismissAnnouncement', { title: item.title })}
-                        className="p-1 rounded-lg hover:bg-black/5 shrink-0"
-                      >
-                        <X size={15} />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <AnnouncementBanner announcements={visibleAnnouncements} onDismiss={dismissAnnouncement} />
             <Outlet />
           </div>
         </main>

@@ -647,7 +647,14 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
             entity.Property(e => e.Message).IsRequired().HasMaxLength(2000);
             entity.Property(e => e.Severity).IsRequired().HasMaxLength(20);
             entity.Property(e => e.CreatedBy).HasMaxLength(100);
+            // Rows made before the platform integration are the product's own: Local, everyone.
+            entity.Property(e => e.Source).IsRequired().HasMaxLength(20).HasDefaultValue(AnnouncementSource.Local);
+            // Two platform pushes for the same announcement: the later save fails and re-applies the version rule.
+            entity.Property(e => e.PlatformVersion).IsConcurrencyToken();
+            entity.Property(e => e.AudiencePlanCodes).IsRequired().HasDefaultValueSql("'{}'");
+            entity.Property(e => e.AudienceTenantIds).IsRequired().HasDefaultValueSql("'{}'");
             entity.HasIndex(e => new { e.IsActive, e.StartsAt, e.EndsAt });
+            entity.HasIndex(e => new { e.Source, e.StartsAt });
         });
 
         // ──────────────────────────────────────────────

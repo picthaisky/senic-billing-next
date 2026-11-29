@@ -16,7 +16,8 @@ public sealed record CapabilitiesDto(
     IReadOnlyList<KeyLabelDto> FeatureKeys,
     bool SupportsImpersonation,
     string OwnerLoginScope,
-    bool OneTenantPerTaxId);
+    bool OneTenantPerTaxId,
+    bool SupportsAnnouncements);
 
 public sealed class TenantOwnerDto
 {
@@ -89,3 +90,31 @@ public sealed class ImpersonationRequestDto
 }
 
 public sealed record ImpersonationResultDto(string LoginUrl, DateTime ExpiresAt);
+
+/// <summary>Request body and answer of PUT /announcements/{announcementId}; items of GET /announcements.</summary>
+public sealed class AnnouncementDto
+{
+    public Guid? Id { get; set; }
+    public long? Version { get; set; }
+    public string? Title { get; set; }
+    public string? Message { get; set; }
+    public string? Severity { get; set; }
+    public DateTime? StartsAt { get; set; }
+
+    /// <summary>Exclusive. Null means until withdrawn.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public DateTime? EndsAt { get; set; }
+
+    public AnnouncementAudienceBodyDto? Audience { get; set; }
+}
+
+/// <summary>Both lists empty: every tenant.</summary>
+public sealed class AnnouncementAudienceBodyDto
+{
+    public List<string?>? PlanCodes { get; set; }
+
+    /// <summary>UUIDs, read as text so that a malformed one gets a precise validation message.</summary>
+    public List<string?>? TenantIds { get; set; }
+}
+
+public sealed record AnnouncementListDto(IReadOnlyList<AnnouncementDto> Items);

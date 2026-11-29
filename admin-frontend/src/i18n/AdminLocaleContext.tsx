@@ -158,6 +158,12 @@ export interface AdminTranslations {
     cancelBtn: string;
     savingBtn: string;
     saveBtn: string;
+    sourcePlatformBadge: string;
+    platformReadOnlyNote: string;
+    versionLabel: (version: number) => string;
+    audienceEveryone: string;
+    audiencePlans: (codes: string) => string;
+    audienceTenants: (count: number) => string;
   };
 }
 
@@ -319,6 +325,12 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
       cancelBtn: 'ยกเลิก',
       savingBtn: 'กำลังบันทึก...',
       saveBtn: 'บันทึกประกาศ',
+      sourcePlatformBadge: 'จาก Senic Tenants Platform',
+      platformReadOnlyNote: 'ประกาศนี้ส่งมาจาก Platform จึงดูได้อย่างเดียว แก้ไขหรือถอนประกาศได้ที่ Senic Tenants Platform เท่านั้น',
+      versionLabel: (version) => `เวอร์ชัน ${version}`,
+      audienceEveryone: 'ผู้รับ: ทุกองค์กร',
+      audiencePlans: (codes) => `แพ็กเกจ: ${codes}`,
+      audienceTenants: (count) => `ระบุองค์กร ${count} แห่ง`,
     },
   },
   en: {
@@ -477,6 +489,12 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
       cancelBtn: 'Cancel',
       savingBtn: 'Saving...',
       saveBtn: 'Save Announcement',
+      sourcePlatformBadge: 'From Senic Tenants Platform',
+      platformReadOnlyNote: 'Sent by the platform, so it is read-only here. Edit or withdraw it in Senic Tenants Platform.',
+      versionLabel: (version) => `Version ${version}`,
+      audienceEveryone: 'Audience: every tenant',
+      audiencePlans: (codes) => `Plans: ${codes}`,
+      audienceTenants: (count) => (count === 1 ? '1 named tenant' : `${count} named tenants`),
     },
   },
 };

@@ -29,6 +29,9 @@ public record AuditLogFiltersDto(
     List<string> Actions);
 
 // ── Super Admin Platform Announcements & Operations (Sprint 12.3) ──
+/// <param name="Source">"Local" (this product's Super Admin console) or "Platform" (senic-tenants-platform; read-only here).</param>
+/// <param name="Version">The platform's version of a platform announcement; null for local ones.</param>
+/// <param name="Audience">Super Admin console only, platform rows only: never sent to tenant users.</param>
 public record PlatformAnnouncementDto(
     Guid Id,
     string Title,
@@ -39,7 +42,13 @@ public record PlatformAnnouncementDto(
     DateTime? EndsAt,
     string? CreatedBy,
     DateTime CreatedAt,
-    DateTime? UpdatedAt);
+    DateTime? UpdatedAt,
+    string Source = "Local",
+    long? Version = null,
+    AnnouncementAudienceDto? Audience = null);
+
+/// <summary>Who a platform announcement is for. Both lists empty: every tenant.</summary>
+public record AnnouncementAudienceDto(IReadOnlyList<string> PlanCodes, IReadOnlyList<Guid> TenantIds);
 
 public record UpsertAnnouncementRequest(
     string Title,
