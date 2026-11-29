@@ -17,7 +17,8 @@ public sealed record CapabilitiesDto(
     bool SupportsImpersonation,
     string OwnerLoginScope,
     bool OneTenantPerTaxId,
-    bool SupportsAnnouncements);
+    bool SupportsAnnouncements,
+    bool SupportsLegacyImport);
 
 public sealed class TenantOwnerDto
 {
@@ -74,10 +75,56 @@ public sealed class TenantStateDto
 
     public DateTime CreatedAt { get; set; }
 
+    /// <summary>
+    /// The tenant's own subscription from its legacy fields, whether or not an entitlement exists.
+    /// Every Billing tenant has one (a tenant without a plan gets the "no-plan" legacy plan).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public LegacySubscriptionDto? Legacy { get; set; }
+
     /// <summary>null until the platform has pushed one.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public EntitlementDto? Entitlement { get; set; }
 }
+
+/// <summary>TenantState.legacy: what the legacy fields give the tenant today.</summary>
+public sealed class LegacySubscriptionDto
+{
+    /// <summary>A code from GET /legacy/plans.</summary>
+    public string PlanCode { get; set; } = string.Empty;
+
+    public string Status { get; set; } = string.Empty;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public DateTime? ValidUntil { get; set; }
+
+    /// <summary>Monthly or Yearly, from the tenant's current paid subscription; null when it has none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public string? BillingCycle { get; set; }
+
+    /// <summary>What a renewal of that cycle costs today; null when there is no cycle.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public decimal? Price { get; set; }
+}
+
+/// <summary>Items of GET /legacy/plans.</summary>
+public sealed class LegacyPlanDto
+{
+    public string Code { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public decimal MonthlyPrice { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public decimal? YearlyPrice { get; set; }
+
+    /// <summary>Every limit key of the capabilities, -1 for unlimited.</summary>
+    public Dictionary<string, long> Limits { get; set; } = [];
+
+    public List<string> Features { get; set; } = [];
+    public bool IsActive { get; set; }
+}
+
+public sealed record LegacyPlanListDto(IReadOnlyList<LegacyPlanDto> Items);
 
 public sealed record TenantPageDto(IReadOnlyList<TenantStateDto> Items, int Total, int Page, int PageSize);
 

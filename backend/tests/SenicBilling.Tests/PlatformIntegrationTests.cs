@@ -477,6 +477,7 @@ public partial class PlatformIntegrationTests
         Assert.Equal("global", capabilities.OwnerLoginScope);
         Assert.True(capabilities.OneTenantPerTaxId);
         Assert.True(capabilities.SupportsAnnouncements);
+        Assert.True(capabilities.SupportsLegacyImport);
     }
 
     // ── integration API: upsert ─────────────────────────────────────────────
