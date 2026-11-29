@@ -11,16 +11,29 @@ test('Phase 17: RecurringInvoiceWorker and OverdueMonitorWorker enforce tenant s
     path.join(repoRoot, 'backend', 'src', 'SenicBilling.Infrastructure', 'BackgroundJobs', 'RecurringInvoiceWorker.cs'),
     'utf8'
   );
-  assert.match(recurringWorker, /Include\(t => t\.CurrentPlan\)/);
-  assert.match(recurringWorker, /SubscriptionStatus,\s*"Suspended"/);
-  assert.match(recurringWorker, /MaxDocumentsPerMonth:\s*>\s*0/);
+  // The guards now live in one place, the entitlement service; the workers ask it.
+  assert.match(recurringWorker, /GetAccessForAllTenantsAsync/);
+  assert.match(recurringWorker, /!access\.MayWork/);
+  assert.match(recurringWorker, /access\.MaxDocumentsPerMonth is \{ \} maxDocumentsPerMonth/);
+  assert.match(recurringWorker, /CountDocumentsThisMonthAsync/);
   assert.match(recurringWorker, /DocumentStatus\.Cancelled/);
+
+  const entitlementService = fs.readFileSync(
+    path.join(repoRoot, 'backend', 'src', 'SenicBilling.Infrastructure', 'Entitlements', 'EntitlementService.cs'),
+    'utf8'
+  );
+  assert.match(entitlementService, /Include\(t => t\.CurrentPlan\)/);
+  assert.match(entitlementService, /SubscriptionStatus,\s*"Suspended"/);
+  assert.match(entitlementService, /MaxDocumentsPerMonth:\s*>\s*0/);
+  assert.match(entitlementService, /d\.Status != DocumentStatus\.Cancelled/);
 
   const overdueWorker = fs.readFileSync(
     path.join(repoRoot, 'backend', 'src', 'SenicBilling.Infrastructure', 'BackgroundJobs', 'OverdueMonitorWorker.cs'),
     'utf8'
   );
-  assert.match(overdueWorker, /!docTenant\.IsActive\s*\|\|\s*string\.Equals\(docTenant\.SubscriptionStatus,\s*"Suspended"/);
+  assert.match(overdueWorker, /GetAccessForAllTenantsAsync/);
+  assert.match(overdueWorker, /!docAccess\.MayWork/);
+  assert.match(entitlementService, /tenant\.IsActive &&\s*!string\.Equals\(tenant\.SubscriptionStatus,\s*"Suspended"/);
 });
 
 test('Phase 17: TenantSubscriptionController, TenantsController, and SaPlansController enforce RBAC, quota, webhook safety, and AuditLog', () => {

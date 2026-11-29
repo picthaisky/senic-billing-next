@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using SenicBilling.Application.Interfaces;
 using SenicBilling.Domain.Enums;
 using SenicBilling.Infrastructure.Data;
+using SenicBilling.Infrastructure.Entitlements;
 
 namespace SenicBilling.Infrastructure.BackgroundJobs;
 
@@ -59,6 +60,9 @@ public class OverdueMonitorWorker : BackgroundService
             .AsNoTracking()
             .ToDictionaryAsync(t => t.Id, stoppingToken);
 
+        var tenantAccess = await EntitlementService.Resolve(scope.ServiceProvider, dbContext)
+            .GetAccessForAllTenantsAsync(stoppingToken);
+
         var candidateDocs = await dbContext.DocumentHeaders
             .Include(d => d.Customer)
             .Where(d =>
@@ -75,8 +79,7 @@ public class OverdueMonitorWorker : BackgroundService
         var processedCount = 0;
         foreach (var doc in candidateDocs)
         {
-            if (tenantLookup.TryGetValue(doc.TenantId, out var docTenant) &&
-                (!docTenant.IsActive || string.Equals(docTenant.SubscriptionStatus, "Suspended", StringComparison.OrdinalIgnoreCase)))
+            if (tenantAccess.TryGetValue(doc.TenantId, out var docAccess) && !docAccess.MayWork)
             {
                 continue;
             }

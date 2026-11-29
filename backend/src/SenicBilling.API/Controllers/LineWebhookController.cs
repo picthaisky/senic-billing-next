@@ -9,6 +9,7 @@ using SenicBilling.Application.Services;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Domain.Enums;
 using SenicBilling.Infrastructure.Data;
+using SenicBilling.Infrastructure.Entitlements;
 
 namespace SenicBilling.API.Controllers;
 
@@ -30,7 +31,14 @@ public class LineWebhookController(
     {
         var tenant = await dbContext.Tenants
             .AsNoTracking()
-            .FirstOrDefaultAsync(t => t.Id == tenantId && t.IsActive && t.SubscriptionStatus != "Suspended", ct);
+            .FirstOrDefaultAsync(t => t.Id == tenantId, ct);
+
+        // The old query refused an inactive tenant or the exact status "Suspended" (SQL comparison).
+        if (tenant is not null &&
+            !(await EntitlementService.Resolve(HttpContext?.RequestServices, dbContext).GetAccessAsync(tenantId, ct)).MayWorkExactStatus)
+        {
+            tenant = null;
+        }
 
         if (tenant is null || string.IsNullOrWhiteSpace(tenant.LineChannelSecret))
         {

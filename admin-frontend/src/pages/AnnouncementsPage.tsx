@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Megaphone, Plus, Edit2, Trash2, X } from 'lucide-react';
+import { Megaphone, Plus, Edit2, Trash2, X, Lock } from 'lucide-react';
 import { saApiClient } from '../services/apiClient';
 import { useAdminLocale } from '../i18n/AdminLocaleContext';
 
@@ -13,7 +13,13 @@ interface AnnouncementItem {
   endsAt?: string | null;
   createdBy?: string | null;
   createdAt: string;
+  /** "Platform": sent by senic-tenants-platform; read-only here (the API refuses edits too). */
+  source?: 'Local' | 'Platform' | string;
+  version?: number | null;
+  audience?: { planCodes: string[]; tenantIds: string[] } | null;
 }
+
+const isFromPlatform = (item: AnnouncementItem) => item.source === 'Platform';
 
 interface AnnouncementForm {
   id?: string;
@@ -85,6 +91,7 @@ export default function AnnouncementsPage() {
   };
 
   const openEdit = (item: AnnouncementItem) => {
+    if (isFromPlatform(item)) return;
     setForm({
       id: item.id,
       title: item.title,
@@ -132,6 +139,18 @@ export default function AnnouncementsPage() {
     }
   };
 
+  const describeAudience = (item: AnnouncementItem) => {
+    const planCodes = item.audience?.planCodes ?? [];
+    const tenantIds = item.audience?.tenantIds ?? [];
+    if (planCodes.length === 0 && tenantIds.length === 0) return t.announcements.audienceEveryone;
+    return [
+      planCodes.length > 0 ? t.announcements.audiencePlans(planCodes.join(', ')) : null,
+      tenantIds.length > 0 ? t.announcements.audienceTenants(tenantIds.length) : null,
+    ]
+      .filter(Boolean)
+      .join(' • ');
+  };
+
   const getSeverityBadge = (severity: string) => {
     if (severity === 'Critical') return 'bg-rose-100 text-rose-700';
     if (severity === 'Warning') return 'bg-amber-100 text-amber-700';
@@ -177,34 +196,50 @@ export default function AnnouncementsPage() {
                 >
                   {item.isActive ? t.announcements.statusActive : t.announcements.statusClosed}
                 </span>
-                <h2 className="font-bold text-slate-800 text-base">{item.title}</h2>
+                {isFromPlatform(item) && (
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-violet-100 text-violet-700 inline-flex items-center gap-1">
+                    <Lock size={12} aria-hidden="true" />
+                    {t.announcements.sourcePlatformBadge}
+                  </span>
+                )}
+                <h2 className="font-bold text-slate-800 text-base break-words">{item.title}</h2>
               </div>
-              <p className="text-sm text-slate-600">{item.message}</p>
+              <p className="text-sm text-slate-600 whitespace-pre-line break-words">{item.message}</p>
               <p className="text-xs text-slate-400">
                 {t.announcements.createdAtPrefix} {new Date(item.createdAt).toLocaleString(dateLocale)}
                 {item.startsAt ? ` • ${t.announcements.startsAtPrefix} ${new Date(item.startsAt).toLocaleDateString(dateLocale)}` : ''}
                 {item.endsAt ? ` • ${t.announcements.endsAtPrefix} ${new Date(item.endsAt).toLocaleDateString(dateLocale)}` : ''}
               </p>
+              {isFromPlatform(item) && (
+                <p className="text-xs text-violet-700">
+                  {item.version != null ? `${t.announcements.versionLabel(item.version)} • ` : ''}
+                  {describeAudience(item)}
+                </p>
+              )}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => openEdit(item)}
-                className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700"
-                title={t.announcements.editTitle}
-              >
-                <Edit2 size={16} />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDelete(item.id)}
-                className="p-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600"
-                title={t.announcements.deleteTitle}
-              >
-                <Trash2 size={16} />
-              </button>
-            </div>
+            {isFromPlatform(item) ? (
+              <p className="text-xs text-slate-500 sm:max-w-56 shrink-0">{t.announcements.platformReadOnlyNote}</p>
+            ) : (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openEdit(item)}
+                  className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700"
+                  title={t.announcements.editTitle}
+                >
+                  <Edit2 size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDelete(item.id)}
+                  className="p-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600"
+                  title={t.announcements.deleteTitle}
+                >
+                  <Trash2 size={16} />
+                </button>
+              </div>
+            )}
           </div>
         ))}
 

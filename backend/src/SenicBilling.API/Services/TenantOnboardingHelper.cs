@@ -9,7 +9,15 @@ namespace SenicBilling.API.Services;
 
 public static class TenantOnboardingHelper
 {
-    public record ProvisionResult(bool Success, string Message, Tenant? Tenant = null, AppUser? AdminUser = null);
+    public const string ErrorValidation = "validation";
+    public const string ErrorUsernameTaken = "username_taken";
+
+    public record ProvisionResult(
+        bool Success,
+        string Message,
+        Tenant? Tenant = null,
+        AppUser? AdminUser = null,
+        string? ErrorCode = null);
 
     public static async Task<ProvisionResult> ProvisionTenantAsync(
         SenicBillingDbContext dbContext,
@@ -27,19 +35,21 @@ public static class TenantOnboardingHelper
         string auditActor,
         string auditAction,
         Guid? auditTenantId,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Guid? tenantId = null,
+        string? adminEmail = null)
     {
         var trimmedCompany = companyName.Trim();
         var trimmedUsername = adminUsername.Trim();
 
         if (string.IsNullOrWhiteSpace(trimmedCompany))
-            return new ProvisionResult(false, "กรุณาระบุชื่อบริษัท / องค์กร");
+            return new ProvisionResult(false, "กรุณาระบุชื่อบริษัท / องค์กร", ErrorCode: ErrorValidation);
 
         if (string.IsNullOrWhiteSpace(trimmedUsername) || trimmedUsername.Length < 3)
-            return new ProvisionResult(false, "ชื่อผู้ใช้ต้องมีอย่างน้อย 3 ตัวอักษร");
+            return new ProvisionResult(false, "ชื่อผู้ใช้ต้องมีอย่างน้อย 3 ตัวอักษร", ErrorCode: ErrorValidation);
 
         if (string.IsNullOrWhiteSpace(adminPassword) || adminPassword.Length < 6)
-            return new ProvisionResult(false, "รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร");
+            return new ProvisionResult(false, "รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร", ErrorCode: ErrorValidation);
 
         var normalizedLower = trimmedUsername.ToLowerInvariant();
         var usernameExists = await dbContext.AppUsers
@@ -47,7 +57,7 @@ public static class TenantOnboardingHelper
             .AnyAsync(u => u.Username.ToLower() == normalizedLower, ct);
 
         if (usernameExists)
-            return new ProvisionResult(false, $"ชื่อผู้ใช้ \"{trimmedUsername}\" ถูกใช้งานแล้ว กรุณาใช้ชื่ออื่น");
+            return new ProvisionResult(false, $"ชื่อผู้ใช้ \"{trimmedUsername}\" ถูกใช้งานแล้ว กรุณาใช้ชื่ออื่น", ErrorCode: ErrorUsernameTaken);
 
         SubscriptionPlan? plan = null;
         if (planId.HasValue && planId.Value != Guid.Empty)
@@ -63,7 +73,8 @@ public static class TenantOnboardingHelper
         var now = DateTime.UtcNow;
         var tenant = new Tenant
         {
-            Id = Guid.NewGuid(),
+            // The external platform chooses the id; every other caller gets a new one.
+            Id = tenantId is { } chosenId && chosenId != Guid.Empty ? chosenId : Guid.NewGuid(),
             CompanyName = trimmedCompany,
             TaxId = string.IsNullOrWhiteSpace(taxId) ? null : taxId.Trim(),
             Email = string.IsNullOrWhiteSpace(email) ? null : email.Trim(),
@@ -98,7 +109,7 @@ public static class TenantOnboardingHelper
             TenantId = tenant.Id,
             Username = trimmedUsername,
             DisplayName = string.IsNullOrWhiteSpace(adminDisplayName) ? trimmedCompany : adminDisplayName.Trim(),
-            Email = tenant.Email,
+            Email = string.IsNullOrWhiteSpace(adminEmail) ? tenant.Email : adminEmail.Trim(),
             PasswordHash = PasswordHasher.HashPassword(adminPassword),
             Role = "Admin",
             IsActive = true,

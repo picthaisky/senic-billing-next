@@ -40,6 +40,7 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
     public DbSet<BankStatementTransaction> BankStatementTransactions => Set<BankStatementTransaction>();
     public DbSet<AccountingPeriodLock> AccountingPeriodLocks => Set<AccountingPeriodLock>();
     public DbSet<PlatformAnnouncement> PlatformAnnouncements => Set<PlatformAnnouncement>();
+    public DbSet<TenantEntitlement> TenantEntitlements => Set<TenantEntitlement>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -646,7 +647,33 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
             entity.Property(e => e.Message).IsRequired().HasMaxLength(2000);
             entity.Property(e => e.Severity).IsRequired().HasMaxLength(20);
             entity.Property(e => e.CreatedBy).HasMaxLength(100);
+            // Rows made before the platform integration are the product's own: Local, everyone.
+            entity.Property(e => e.Source).IsRequired().HasMaxLength(20).HasDefaultValue(AnnouncementSource.Local);
+            // Two platform pushes for the same announcement: the later save fails and re-applies the version rule.
+            entity.Property(e => e.PlatformVersion).IsConcurrencyToken();
+            entity.Property(e => e.AudiencePlanCodes).IsRequired().HasDefaultValueSql("'{}'");
+            entity.Property(e => e.AudienceTenantIds).IsRequired().HasDefaultValueSql("'{}'");
             entity.HasIndex(e => new { e.IsActive, e.StartsAt, e.EndsAt });
+            entity.HasIndex(e => new { e.Source, e.StartsAt });
+        });
+
+        // ──────────────────────────────────────────────
+        // TenantEntitlement (snapshot pushed by senic-tenants-platform, one row per tenant)
+        // ──────────────────────────────────────────────
+        modelBuilder.Entity<TenantEntitlement>(entity =>
+        {
+            entity.HasKey(e => e.TenantId);
+            entity.Property(e => e.Version).IsConcurrencyToken();
+            entity.Property(e => e.Status).IsRequired().HasMaxLength(20);
+            entity.Property(e => e.PlanCode).IsRequired().HasMaxLength(50);
+            entity.Property(e => e.PlanName).IsRequired().HasMaxLength(200);
+            entity.Property(e => e.LimitsJson).IsRequired().HasColumnName("Limits").HasColumnType("jsonb");
+            entity.Property(e => e.FeaturesJson).IsRequired().HasColumnName("Features").HasColumnType("jsonb");
+
+            entity.HasOne(e => e.Tenant)
+                .WithOne()
+                .HasForeignKey<TenantEntitlement>(e => e.TenantId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         // ──────────────────────────────────────────────

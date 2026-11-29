@@ -7,6 +7,11 @@ using SenicBilling.Infrastructure.Data;
 
 namespace SenicBilling.API.Controllers.SuperAdmin;
 
+/// <summary>
+/// The announcements this product's own operators make. Announcements sent by
+/// senic-tenants-platform are listed too (marked <c>source: "Platform"</c>) but are read-only
+/// here: they are changed or withdrawn only through the platform.
+/// </summary>
 [ApiController]
 [Route("api/superadmin/announcements")]
 [Authorize(Policy = "PlatformAdmin")]
@@ -14,26 +19,18 @@ public class SaAnnouncementsController(SenicBillingDbContext dbContext) : Contro
 {
     private static readonly HashSet<string> AllowedSeverities = ["Info", "Warning", "Critical"];
 
+    public const string PlatformReadOnlyMessage =
+        "ประกาศนี้ส่งมาจาก Senic Tenants Platform จึงแก้ไขหรือลบที่นี่ไม่ได้ กรุณาจัดการที่ Platform";
+
     [HttpGet]
     public async Task<IActionResult> GetAll(CancellationToken ct)
     {
-        var list = await dbContext.PlatformAnnouncements
+        var rows = await dbContext.PlatformAnnouncements
             .AsNoTracking()
             .OrderByDescending(a => a.CreatedAt)
-            .Select(a => new PlatformAnnouncementDto(
-                a.Id,
-                a.Title,
-                a.Message,
-                a.Severity,
-                a.IsActive,
-                a.StartsAt,
-                a.EndsAt,
-                a.CreatedBy,
-                a.CreatedAt,
-                a.UpdatedAt))
             .ToListAsync(ct);
 
-        return Ok(new { success = true, data = list });
+        return Ok(new { success = true, data = rows.Select(ToDto).ToList() });
     }
 
     [HttpPost]
@@ -53,7 +50,8 @@ public class SaAnnouncementsController(SenicBillingDbContext dbContext) : Contro
             StartsAt = NormalizeUtc(request.StartsAt),
             EndsAt = NormalizeUtc(request.EndsAt),
             CreatedBy = User.Identity?.Name ?? "SuperAdmin",
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = DateTime.UtcNow,
+            Source = AnnouncementSource.Local
         };
 
         dbContext.PlatformAnnouncements.Add(entity);
@@ -68,6 +66,8 @@ public class SaAnnouncementsController(SenicBillingDbContext dbContext) : Contro
         var entity = await dbContext.PlatformAnnouncements.FirstOrDefaultAsync(a => a.Id == id, ct);
         if (entity is null)
             return NotFound(new { success = false, message = "ไม่พบประกาศ" });
+        if (entity.Source == AnnouncementSource.Platform)
+            return Conflict(new { success = false, message = PlatformReadOnlyMessage });
 
         if (string.IsNullOrWhiteSpace(request.Title) || string.IsNullOrWhiteSpace(request.Message))
             return BadRequest(new { success = false, message = "กรุณาระบุหัวข้อและข้อความประกาศ" });
@@ -90,6 +90,8 @@ public class SaAnnouncementsController(SenicBillingDbContext dbContext) : Contro
         var entity = await dbContext.PlatformAnnouncements.FirstOrDefaultAsync(a => a.Id == id, ct);
         if (entity is null)
             return NotFound(new { success = false, message = "ไม่พบประกาศ" });
+        if (entity.Source == AnnouncementSource.Platform)
+            return Conflict(new { success = false, message = PlatformReadOnlyMessage });
 
         dbContext.PlatformAnnouncements.Remove(entity);
         await dbContext.SaveChangesAsync(ct);
@@ -105,6 +107,12 @@ public class SaAnnouncementsController(SenicBillingDbContext dbContext) : Contro
     }
 
     private static PlatformAnnouncementDto ToDto(PlatformAnnouncement a) =>
-        new(a.Id, a.Title, a.Message, a.Severity, a.IsActive, a.StartsAt, a.EndsAt, a.CreatedBy, a.CreatedAt, a.UpdatedAt);
+        a.Source == AnnouncementSource.Platform
+            ? new(a.Id, a.Title, a.Message, a.Severity, a.IsActive, a.StartsAt, a.EndsAt, a.CreatedBy, a.CreatedAt, a.UpdatedAt,
+                Source: AnnouncementSource.Platform,
+                Version: a.PlatformVersion,
+                Audience: new AnnouncementAudienceDto(a.AudiencePlanCodes, a.AudienceTenantIds))
+            : new(a.Id, a.Title, a.Message, a.Severity, a.IsActive, a.StartsAt, a.EndsAt, a.CreatedBy, a.CreatedAt, a.UpdatedAt,
+                Source: AnnouncementSource.Local);
 }
 

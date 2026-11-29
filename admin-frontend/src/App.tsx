@@ -30,8 +30,10 @@ function App() {
   const { locale, toggleLocale, t } = useAdminLocale();
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('sa_token'));
   const [verifiedToken, setVerifiedToken] = useState<string | null>(null);
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('admin123');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  // The API says whether demo sign-in exists (Development with Auth:DemoLoginEnabled only).
+  const [demoLoginEnabled, setDemoLoginEnabled] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -79,6 +81,25 @@ function App() {
       active = false;
     };
   }, [token, verifiedToken, t.login.onlyPlatformAdmin]);
+
+  useEffect(() => {
+    if (token) return;
+
+    let active = true;
+    saApiClient
+      .get('/auth/config')
+      .then((res) => {
+        if (active) setDemoLoginEnabled(res.data?.data?.demoLoginEnabled === true);
+      })
+      .catch(() => {
+        // Older API or no connection: no demo button.
+        if (active) setDemoLoginEnabled(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [token]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -177,6 +198,7 @@ function App() {
               <input
                 type="text"
                 required
+                autoComplete="username"
                 className="w-full px-4 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
@@ -187,6 +209,7 @@ function App() {
               <input
                 type="password"
                 required
+                autoComplete="current-password"
                 className="w-full px-4 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -201,14 +224,17 @@ function App() {
             </button>
           </form>
 
-          <button
-            type="button"
-            onClick={handleDemoLogin}
-            disabled={loading}
-            className="w-full border border-slate-300 hover:bg-slate-50 text-slate-700 font-medium py-2.5 rounded-xl transition-colors text-sm"
-          >
-            {t.login.demoSignInBtn}
-          </button>
+          {demoLoginEnabled && (
+            <button
+              type="button"
+              onClick={handleDemoLogin}
+              disabled={loading}
+              data-testid="admin-demo-login"
+              className="w-full border border-slate-300 hover:bg-slate-50 text-slate-700 font-medium py-2.5 rounded-xl transition-colors text-sm"
+            >
+              {t.login.demoSignInBtn}
+            </button>
+          )}
         </div>
       </div>
     );

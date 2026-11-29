@@ -6,6 +6,7 @@ using SenicBilling.Application.DTOs;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Infrastructure.Auth;
 using SenicBilling.Infrastructure.Data;
+using SenicBilling.Infrastructure.Entitlements;
 
 namespace SenicBilling.API.Controllers;
 
@@ -42,23 +43,10 @@ public class AdminUsersController(SenicBillingDbContext dbContext) : ControllerB
             return Forbid();
         }
 
-        var tenant = await dbContext.Tenants
-            .Include(t => t.CurrentPlan)
-            .FirstOrDefaultAsync(t => t.Id == tenantId, ct);
-
-        if (tenant?.CurrentPlan != null && tenant.CurrentPlan.MaxUsers > 0)
-        {
-            var activeUsersCount = await dbContext.AppUsers
-                .CountAsync(u => u.TenantId == tenantId && u.IsActive, ct);
-
-            if (activeUsersCount >= tenant.CurrentPlan.MaxUsers)
-            {
-                return BadRequest(new ApiResponse<UserProfileDto>(
-                    false,
-                    $"จำนวนผู้ใช้งานครบโควต้าของแพ็กเกจ {tenant.CurrentPlan.Name} ({tenant.CurrentPlan.MaxUsers} บัญชี) กรุณาอัปเกรดแพ็กเกจ",
-                    null));
-            }
-        }
+        var userQuota = await EntitlementService.Resolve(HttpContext?.RequestServices, dbContext)
+            .CheckCanAddUserAsync(tenantId, ct);
+        if (!userQuota.Allowed)
+            return BadRequest(new ApiResponse<UserProfileDto>(false, EntitlementMessages.ForUsers(userQuota), null));
 
         if (await dbContext.AppUsers.AnyAsync(u => u.TenantId == tenantId && u.Username == request.Username, ct))
         {
@@ -135,23 +123,10 @@ public class AdminUsersController(SenicBillingDbContext dbContext) : ControllerB
 
         if (!user.IsActive && request.IsActive)
         {
-            var tenant = await dbContext.Tenants
-                .Include(t => t.CurrentPlan)
-                .FirstOrDefaultAsync(t => t.Id == tenantId, ct);
-
-            if (tenant?.CurrentPlan != null && tenant.CurrentPlan.MaxUsers > 0)
-            {
-                var activeUsersCount = await dbContext.AppUsers
-                    .CountAsync(u => u.TenantId == tenantId && u.IsActive, ct);
-
-                if (activeUsersCount >= tenant.CurrentPlan.MaxUsers)
-                {
-                    return BadRequest(new ApiResponse<bool>(
-                        false,
-                        $"จำนวนผู้ใช้งานครบโควต้าของแพ็กเกจ {tenant.CurrentPlan.Name} ({tenant.CurrentPlan.MaxUsers} บัญชี) กรุณาอัปเกรดแพ็กเกจ",
-                        false));
-                }
-            }
+            var userQuota = await EntitlementService.Resolve(HttpContext?.RequestServices, dbContext)
+                .CheckCanAddUserAsync(tenantId, ct);
+            if (!userQuota.Allowed)
+                return BadRequest(new ApiResponse<bool>(false, EntitlementMessages.ForUsers(userQuota), false));
         }
 
         user.IsActive = request.IsActive;

@@ -246,7 +246,13 @@ public class Phase13SecuritySearchAndOperationsTests
             });
         await db.SaveChangesAsync();
 
-        var controller = new AuthController(db, CreateJwtService());
+        // Demo login exists only in Development with Auth:DemoLoginEnabled=true (off by default).
+        var demoConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Auth:DemoLoginEnabled"] = "true" })
+            .Build();
+        var controller = new AuthController(
+            db, CreateJwtService(), null, demoConfig, null,
+            new Microsoft.Extensions.Hosting.Internal.HostingEnvironment { EnvironmentName = "Development" });
 
         var demoResult = await controller.DemoLogin(CancellationToken.None);
         var demoForbidden = Assert.IsType<ObjectResult>(demoResult.Result);
