@@ -26,7 +26,10 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends curl fontconfig fonts-thai-tlwg && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/publish .
 
-# Expose standard port
+# 8080 = public API (proxied by nginx).
+# 8081 = internal port for senic-tenants-platform (PlatformIntegration__InternalPort):
+#        integration API and /health only. Never publish it to the host, never proxy it.
 EXPOSE 8080
+EXPOSE 8081
 
 ENTRYPOINT ["dotnet", "SenicBilling.API.dll"]

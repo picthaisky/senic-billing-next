@@ -17,6 +17,26 @@ test('Admin apiClient and App isolate sa_token from SME senic_token and verify /
   assert.match(appSource, /isPlatformAdmin/);
 });
 
+test('Login form ships no credentials and shows demo sign-in only when the API enables it', () => {
+  const appSource = fs.readFileSync(path.join(adminSrc, 'App.tsx'), 'utf8');
+  assert.doesNotMatch(appSource, /admin123/);
+  assert.match(appSource, /useState\(''\);\s*const \[password, setPassword\] = useState\(''\)/);
+  assert.match(appSource, /\/auth\/config/);
+  assert.match(appSource, /demoLoginEnabled === true/);
+  assert.match(appSource, /\{demoLoginEnabled && \(/);
+});
+
+test('nginx refuses /internal/ before the /api/ proxy in both frontends', () => {
+  for (const app of ['admin-frontend', 'frontend']) {
+    const nginx = fs.readFileSync(path.resolve(adminRoot, '..', app, 'nginx.conf'), 'utf8');
+    const internal = nginx.search(/location \/internal\/ \{\s*return 404;\s*\}/);
+    const api = nginx.indexOf('location /api/');
+    assert.ok(internal >= 0, `${app}: /internal/ block missing`);
+    assert.ok(api > internal, `${app}: /internal/ must come before /api/`);
+    assert.doesNotMatch(nginx, /proxy_pass http:\/\/backend:8081/);
+  }
+});
+
 test('BillingInvoices supports manual mark-paid flow and TenantsList uses fragment impersonation URL', () => {
   const billingSource = fs.readFileSync(path.join(adminSrc, 'pages', 'BillingInvoices.tsx'), 'utf8');
   assert.match(billingSource, /\/superadmin\/billing\/invoices\/\$\{row\.id\}\/mark-paid/);

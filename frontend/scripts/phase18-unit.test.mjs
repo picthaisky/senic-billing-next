@@ -12,7 +12,9 @@ const read = (relPath) => fs.readFileSync(path.join(rootDir, relPath), 'utf8');
 test('Phase 18: SharedDocumentController, DocumentControllerBase, and TaxInvoiceController enforce conversion quota, e-Tax XML, and stock deduplication', () => {
   const sharedCtrl = read('backend/src/SenicBilling.API/Controllers/SharedDocumentController.cs');
   assert.match(sharedCtrl, /\[HttpGet\("\{id:guid\}\/e-tax-xml"\)\]/);
-  assert.match(sharedCtrl, /MaxDocumentsPerMonth > 0/);
+  // Conversion quota: asked of the entitlement service (same check as document creation).
+  assert.match(sharedCtrl, /CheckCanCreateDocumentAsync\(tenantId, ct\)/);
+  assert.match(sharedCtrl, /EntitlementMessages\.ForDocuments/);
   assert.match(sharedCtrl, /DocumentsCreated/);
 
   const docBase = read('backend/src/SenicBilling.API/Controllers/DocumentControllerBase.cs');

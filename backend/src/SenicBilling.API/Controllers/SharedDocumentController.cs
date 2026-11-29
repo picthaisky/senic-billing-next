@@ -11,6 +11,7 @@ using SenicBilling.Application.Interfaces;
 using SenicBilling.Application.Services;
 using SenicBilling.Domain.Interfaces;
 using SenicBilling.Infrastructure.Data;
+using SenicBilling.Infrastructure.Entitlements;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Domain.Enums;
 
@@ -169,33 +170,11 @@ public class SharedDocumentController(
         if (source.DocumentType == request.TargetType)
             return BadRequest(new ApiResponse<DocumentResponse>(false, "ไม่สามารถแปลงเป็นประเภทเดียวกัน", null));
 
-        var tenant = await dbContext.Tenants
-            .Include(t => t.CurrentPlan)
-            .FirstOrDefaultAsync(t => t.Id == tenantId, ct);
-
-        if (tenant != null)
-        {
-            if (!tenant.IsActive || tenant.SubscriptionStatus == "Suspended")
-                return BadRequest(new ApiResponse<DocumentResponse>(false, "บัญชีองค์กรถูกระงับการใช้งานชั่วคราว กรุณาติดต่อผู้ดูแลระบบ", null));
-
-            if (tenant.CurrentPlan != null && tenant.CurrentPlan.MaxDocumentsPerMonth > 0)
-            {
-                var nowUtc = DateTime.UtcNow;
-                var monthlyDocs = await dbContext.DocumentHeaders.CountAsync(
-                    d => d.TenantId == tenantId &&
-                         d.Status != DocumentStatus.Cancelled &&
-                         d.CreatedAt.Year == nowUtc.Year &&
-                         d.CreatedAt.Month == nowUtc.Month, ct);
-
-                if (monthlyDocs >= tenant.CurrentPlan.MaxDocumentsPerMonth)
-                {
-                    return BadRequest(new ApiResponse<DocumentResponse>(
-                        false,
-                        $"จำนวนเอกสารเดือนนี้ครบโควต้าของแพ็กเกจ {tenant.CurrentPlan.Name} ({tenant.CurrentPlan.MaxDocumentsPerMonth} ฉบับ/เดือน) กรุณาอัปเกรดแพ็กเกจ",
-                        null));
-                }
-            }
-        }
+        // Blocked tenant or monthly document limit: one question to the entitlement service.
+        var documentQuota = await EntitlementService.Resolve(HttpContext?.RequestServices, dbContext)
+            .CheckCanCreateDocumentAsync(tenantId, ct);
+        if (!documentQuota.Allowed)
+            return BadRequest(new ApiResponse<DocumentResponse>(false, EntitlementMessages.ForDocuments(documentQuota), null));
 
         var targetDocDate = request.DocumentDate ?? DateTime.UtcNow;
         var accountingCheck = HttpContext?.RequestServices?.GetService<IAccountingService>();

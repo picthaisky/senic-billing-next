@@ -10,10 +10,16 @@ using SenicBilling.Application.Interfaces;
 using SenicBilling.Infrastructure.HealthChecks;
 using SenicBilling.API.Extensions;
 using SenicBilling.API.Hubs;
+using SenicBilling.API.PlatformIntegration;
 using SenicBilling.API.Services;
 using Minio;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// ──────────────────────────────────────────────
+// senic-tenants-platform integration: options, entitlement service, internal port
+// ──────────────────────────────────────────────
+builder.AddPlatformIntegration();
 
 // ──────────────────────────────────────────────
 // Database (PostgreSQL via EF Core 10)
@@ -191,6 +197,11 @@ using (var scope = app.Services.CreateScope())
         await seeder.SeedAsync();
     }
 }
+
+// Must stay first: it decides by the real TCP peer and local port, before forwarded headers
+// can rewrite the remote address. Public port: /internal/* does not exist. Internal port:
+// only the integration API (allow-list + service key) and /health exist.
+app.UseMiddleware<PlatformAccessMiddleware>();
 
 if (app.Environment.IsDevelopment())
 {

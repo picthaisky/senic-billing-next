@@ -173,37 +173,15 @@ public class SaTenantsController : ControllerBase
         if (tenant == null)
             return NotFound(new { success = false, message = "ไม่พบองค์กร" });
 
-        var targetUser = await dbContext.AppUsers
-            .IgnoreQueryFilters()
-            .Where(u => u.TenantId == id && u.IsActive)
-            .OrderByDescending(u => u.Role == "Admin" ? 3 : u.Role == "Manager" ? 2 : 1)
-            .ThenBy(u => u.CreatedAt)
-            .FirstOrDefaultAsync(ct);
+        var operatorName = User.GetUsername();
+        var issued = await TenantImpersonationHelper.IssueAsync(
+            dbContext, jwtTokenService, tenant, operatorName, ct: ct);
 
-        if (targetUser == null)
+        if (issued is null)
             return NotFound(new { success = false, message = "ไม่พบบัญชีผู้ใช้งานที่เปิดใช้งานอยู่ในองค์กรนี้" });
 
-        var operatorName = User.GetUsername();
-        var token = jwtTokenService.GenerateToken(targetUser, tenant.CompanyName, operatorName);
-
-        dbContext.AuditLogs.Add(new AuditLog
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.Id,
-            Username = operatorName,
-            Action = "Impersonate",
-            EntityName = "Tenant",
-            EntityId = tenant.Id.ToString(),
-            NewValues = JsonSerializer.Serialize(new
-            {
-                targetUserId = targetUser.Id,
-                targetUsername = targetUser.Username,
-                impersonatedBy = operatorName
-            }),
-            Timestamp = DateTime.UtcNow
-        });
-
-        await dbContext.SaveChangesAsync(ct);
+        var token = issued.Token;
+        var targetUser = issued.TargetUser;
 
         var frontendUrl = (_configuration?["App:FrontendBaseUrl"] ?? "http://localhost:5173").Trim().TrimEnd('/');
 

@@ -1751,6 +1751,57 @@ namespace SenicBilling.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("SenicBilling.Domain.Entities.TenantEntitlement", b =>
+                {
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("BlockAfter")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FeaturesJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("Features");
+
+                    b.Property<DateTime>("IssuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LimitsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("Limits");
+
+                    b.Property<string>("PlanCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("PlanName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTime>("ReceivedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTime?>("ValidUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.HasKey("TenantId");
+
+                    b.ToTable("TenantEntitlements");
+                });
+
             modelBuilder.Entity("SenicBilling.Domain.Entities.TenantSubscription", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2281,6 +2332,17 @@ namespace SenicBilling.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("CurrentPlan");
+                });
+
+            modelBuilder.Entity("SenicBilling.Domain.Entities.TenantEntitlement", b =>
+                {
+                    b.HasOne("SenicBilling.Domain.Entities.Tenant", "Tenant")
+                        .WithOne()
+                        .HasForeignKey("SenicBilling.Domain.Entities.TenantEntitlement", "TenantId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Tenant");
                 });
 
             modelBuilder.Entity("SenicBilling.Domain.Entities.TenantSubscription", b =>

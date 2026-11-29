@@ -13,7 +13,7 @@ namespace SenicBilling.Infrastructure.Auth;
 /// </summary>
 public class JwtTokenService(IConfiguration configuration)
 {
-    public string GenerateToken(AppUser user, string tenantName, string? impersonatedBy = null)
+    public string GenerateToken(AppUser user, string tenantName, string? impersonatedBy = null, TimeSpan? lifetime = null)
     {
         var jwtSettings = configuration.GetSection("JwtSettings");
         var secretKey = jwtSettings["SecretKey"] ?? throw new InvalidOperationException("JWT SecretKey is not configured");
@@ -46,7 +46,7 @@ public class JwtTokenService(IConfiguration configuration)
             issuer: issuer,
             audience: audience,
             claims: claims,
-            expires: DateTime.UtcNow.AddMinutes(expiryMinutes),
+            expires: DateTime.UtcNow.Add(lifetime ?? TimeSpan.FromMinutes(expiryMinutes)),
             signingCredentials: credentials
         );
 

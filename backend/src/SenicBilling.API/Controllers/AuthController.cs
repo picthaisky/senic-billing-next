@@ -11,6 +11,7 @@ using SenicBilling.Application.Interfaces;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Infrastructure.Auth;
 using SenicBilling.Infrastructure.Data;
+using SenicBilling.Infrastructure.Entitlements;
 
 namespace SenicBilling.API.Controllers;
 
@@ -23,6 +24,7 @@ public class AuthController : ControllerBase
     private readonly IEmailService? _emailService;
     private readonly IConfiguration? _configuration;
     private readonly IAccountingService? _accountingService;
+    private readonly IHostEnvironment? _environment;
 
     public AuthController(SenicBillingDbContext dbContext, JwtTokenService jwtTokenService)
         : this(dbContext, jwtTokenService, null, null, null)
@@ -35,14 +37,35 @@ public class AuthController : ControllerBase
         JwtTokenService jwtTokenService,
         IEmailService? emailService,
         IConfiguration? configuration,
-        IAccountingService? accountingService)
+        IAccountingService? accountingService,
+        IHostEnvironment? environment = null)
     {
         this.dbContext = dbContext;
         this.jwtTokenService = jwtTokenService;
         _emailService = emailService;
         _configuration = configuration;
         _accountingService = accountingService;
+        _environment = environment;
     }
+
+    private IEntitlementService Entitlements =>
+        EntitlementService.Resolve(HttpContext?.RequestServices, dbContext);
+
+    /// <summary>
+    /// Demo login hands out a platform-admin token without a password, so it exists only when
+    /// BOTH hold: the environment is Development and Auth:DemoLoginEnabled is true (default false).
+    /// No setting can switch it on outside Development.
+    /// </summary>
+    private bool DemoLoginAvailable =>
+        _environment?.IsDevelopment() == true &&
+        bool.TryParse(_configuration?["Auth:DemoLoginEnabled"], out var enabled) && enabled;
+
+    /// <summary>What the login screens need to know before anyone has signed in.</summary>
+    [HttpGet("config")]
+    [AllowAnonymous]
+    public ActionResult<ApiResponse<AuthClientConfig>> GetClientConfig() =>
+        Ok(new ApiResponse<AuthClientConfig>(true, "สำเร็จ", new AuthClientConfig(DemoLoginAvailable)));
+
     /// <summary>Login and receive JWT token</summary>
     [HttpPost("login")]
     [AllowAnonymous]
@@ -60,10 +83,10 @@ public class AuthController : ControllerBase
 
         var isPlatformAdmin = user.Role is "SuperAdmin" or "SystemAdmin";
         if (!isPlatformAdmin && user.Tenant is not null &&
-            (!user.Tenant.IsActive || string.Equals(user.Tenant.SubscriptionStatus, "Suspended", StringComparison.OrdinalIgnoreCase)))
+            !(await Entitlements.GetAccessAsync(user.TenantId, ct)).MayWork)
         {
             return StatusCode(StatusCodes.Status403Forbidden,
-                new ApiResponse<LoginResponse>(false, "บัญชีองค์กรถูกระงับการใช้งานชั่วคราว กรุณาติดต่อผู้ดูแลระบบ", null));
+                new ApiResponse<LoginResponse>(false, EntitlementMessages.TenantSuspended, null));
         }
 
         if (needsUpgrade)
@@ -99,6 +122,10 @@ public class AuthController : ControllerBase
     [AllowAnonymous]
     public async Task<ActionResult<ApiResponse<LoginResponse>>> DemoLogin(CancellationToken ct)
     {
+        // Answer exactly like a route that does not exist.
+        if (!DemoLoginAvailable)
+            return NotFound();
+
         var user = await dbContext.AppUsers
             .Include(u => u.Tenant)
             .Where(u =>
@@ -111,7 +138,7 @@ public class AuthController : ControllerBase
         if (user is null)
             return NotFound(new ApiResponse<LoginResponse>(false, "ไม่พบบัญชีตัวอย่างที่ใช้งานได้ในระบบ", null));
 
-        if (user.Tenant is null || !user.Tenant.IsActive || string.Equals(user.Tenant.SubscriptionStatus, "Suspended", StringComparison.OrdinalIgnoreCase))
+        if (user.Tenant is null || !(await Entitlements.GetAccessAsync(user.TenantId, ct)).MayWork)
             return StatusCode(StatusCodes.Status403Forbidden, new ApiResponse<LoginResponse>(false, "บัญชีองค์กรตัวอย่างถูกระงับการใช้งานชั่วคราว", null));
 
         var tenantName = user.Tenant?.CompanyName ?? string.Empty;
@@ -144,22 +171,11 @@ public class AuthController : ControllerBase
         var tenantId = GetTenantId();
 
         var tenant = await dbContext.Tenants
-            .Include(t => t.CurrentPlan)
             .FirstOrDefaultAsync(t => t.Id == tenantId, ct);
 
-        if (tenant?.CurrentPlan != null && tenant.CurrentPlan.MaxUsers > 0)
-        {
-            var activeUsersCount = await dbContext.AppUsers
-                .CountAsync(u => u.TenantId == tenantId && u.IsActive, ct);
-
-            if (activeUsersCount >= tenant.CurrentPlan.MaxUsers)
-            {
-                return BadRequest(new ApiResponse<UserInfo>(
-                    false,
-                    $"จำนวนผู้ใช้งานครบโควต้าของแพ็กเกจ {tenant.CurrentPlan.Name} ({tenant.CurrentPlan.MaxUsers} บัญชี) กรุณาอัปเกรดแพ็กเกจ",
-                    null));
-            }
-        }
+        var userQuota = await Entitlements.CheckCanAddUserAsync(tenantId, ct);
+        if (!userQuota.Allowed)
+            return BadRequest(new ApiResponse<UserInfo>(false, EntitlementMessages.ForUsers(userQuota), null));
 
         var existingUser = await dbContext.AppUsers
             .AnyAsync(u => u.TenantId == tenantId && u.Username == request.Username, ct);
@@ -411,6 +427,8 @@ public record SignupTenantRequest(
     string? Address = null,
     string? BranchName = null,
     Guid? PlanId = null);
+
+public record AuthClientConfig(bool DemoLoginEnabled);
 
 public record ForgotPasswordRequest(string? EmailOrUsername = null, string? Email = null);
 

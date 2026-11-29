@@ -7,6 +7,7 @@ using SenicBilling.Domain.Interfaces;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Domain.Enums;
 using SenicBilling.Infrastructure.Data;
+using SenicBilling.Infrastructure.Entitlements;
 
 namespace SenicBilling.Infrastructure.BackgroundJobs;
 
@@ -56,12 +57,9 @@ public class RecurringInvoiceWorker : BackgroundService
             .Where(r => r.IsActive && r.NextRunDate.Date <= today)
             .ToListAsync(stoppingToken);
 
-        var tenantLookup = await dbContext.Tenants
-            .AsNoTracking()
-            .Include(t => t.CurrentPlan)
-            .ToDictionaryAsync(t => t.Id, stoppingToken);
+        var entitlements = EntitlementService.Resolve(scope.ServiceProvider, dbContext);
+        var tenantAccess = await entitlements.GetAccessForAllTenantsAsync(stoppingToken);
 
-        var startOfMonth = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
         var currentMonthDocCounts = new Dictionary<Guid, int>();
 
         foreach (var recurring in dueInvoices)
@@ -78,35 +76,30 @@ public class RecurringInvoiceWorker : BackgroundService
                 continue;
             }
 
-            if (tenantLookup.TryGetValue(recurring.TenantId, out var tenant))
+            if (tenantAccess.TryGetValue(recurring.TenantId, out var access))
             {
-                if (!tenant.IsActive || string.Equals(tenant.SubscriptionStatus, "Suspended", StringComparison.OrdinalIgnoreCase))
+                if (!access.MayWork)
                 {
                     _logger.LogInformation("Skipping recurring invoice {RecurringId} because Tenant {TenantId} is suspended/inactive.", recurring.Id, recurring.TenantId);
                     continue;
                 }
 
-                if (tenant.CurrentPlan is { MaxDocumentsPerMonth: > 0 } plan)
+                if (access.MaxDocumentsPerMonth is { } maxDocumentsPerMonth)
                 {
                     if (!currentMonthDocCounts.TryGetValue(recurring.TenantId, out var currentCount))
                     {
-                        currentCount = await dbContext.DocumentHeaders
-                            .CountAsync(
-                                d => d.TenantId == recurring.TenantId &&
-                                     d.CreatedAt >= startOfMonth &&
-                                     d.Status != DocumentStatus.Cancelled,
-                                stoppingToken);
+                        currentCount = await entitlements.CountDocumentsThisMonthAsync(recurring.TenantId, stoppingToken);
                         currentMonthDocCounts[recurring.TenantId] = currentCount;
                     }
 
-                    if (currentCount >= plan.MaxDocumentsPerMonth)
+                    if (currentCount >= maxDocumentsPerMonth)
                     {
                         _logger.LogInformation(
                             "Skipping recurring invoice {RecurringId} for Tenant {TenantId}: monthly document quota reached ({Current}/{Max}).",
                             recurring.Id,
                             recurring.TenantId,
                             currentCount,
-                            plan.MaxDocumentsPerMonth);
+                            maxDocumentsPerMonth);
                         continue;
                     }
 

@@ -7,6 +7,7 @@ using SenicBilling.Domain.Entities;
 using SenicBilling.Domain.Enums;
 using SenicBilling.Domain.Interfaces;
 using SenicBilling.Infrastructure.Data;
+using SenicBilling.Infrastructure.Entitlements;
 using SenicBilling.Application.Services;
 using SenicBilling.Application.Interfaces;
 
@@ -81,33 +82,11 @@ public class TaxInvoiceController(
     {
         var tenantId = GetTenantId();
 
-        var tenant = await dbContext.Tenants
-            .Include(t => t.CurrentPlan)
-            .FirstOrDefaultAsync(t => t.Id == tenantId, ct);
-
-        if (tenant != null)
-        {
-            if (!tenant.IsActive || tenant.SubscriptionStatus == "Suspended")
-                return BadRequest(new ApiResponse<DocumentResponse>(false, "บัญชีองค์กรถูกระงับการใช้งานชั่วคราว กรุณาติดต่อผู้ดูแลระบบ", null));
-
-            if (tenant.CurrentPlan != null && tenant.CurrentPlan.MaxDocumentsPerMonth > 0)
-            {
-                var now = DateTime.UtcNow;
-                var monthlyDocs = await dbContext.DocumentHeaders.CountAsync(
-                    d => d.TenantId == tenantId &&
-                         d.Status != DocumentStatus.Cancelled &&
-                         d.CreatedAt.Year == now.Year &&
-                         d.CreatedAt.Month == now.Month, ct);
-
-                if (monthlyDocs >= tenant.CurrentPlan.MaxDocumentsPerMonth)
-                {
-                    return BadRequest(new ApiResponse<DocumentResponse>(
-                        false,
-                        $"จำนวนเอกสารเดือนนี้ครบโควต้าของแพ็กเกจ {tenant.CurrentPlan.Name} ({tenant.CurrentPlan.MaxDocumentsPerMonth} ฉบับ/เดือน) กรุณาอัปเกรดแพ็กเกจ",
-                        null));
-                }
-            }
-        }
+        // Blocked tenant or monthly document limit: one question to the entitlement service.
+        var documentQuota = await EntitlementService.Resolve(HttpContext?.RequestServices, dbContext)
+            .CheckCanCreateDocumentAsync(tenantId, ct);
+        if (!documentQuota.Allowed)
+            return BadRequest(new ApiResponse<DocumentResponse>(false, EntitlementMessages.ForDocuments(documentQuota), null));
 
         // Validate Tax ID for Tax Invoice
         if (!string.IsNullOrEmpty(request.CustomerTaxId) && request.CustomerTaxId.Length != 13)
@@ -222,6 +201,7 @@ public class TaxInvoiceController(
             await accounting.PostSalesDocumentAsync(header, header.CreatedBy, ct);
         }
 
+        var tenant = await dbContext.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId, ct);
         if (tenant != null && tenant.HasAnyLineChannel())
         {
             var lineService = HttpContext?.RequestServices.GetService<ILineNotifyService>();

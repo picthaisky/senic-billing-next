@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("SenicBilling.Application")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+53447b99e3dd57ac3ead04eb83a5b3317f80ec08")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+6c33ce13a876a4318624971b42b1063bd4eadc47")]
 [assembly: System.Reflection.AssemblyProductAttribute("SenicBilling.Application")]
 [assembly: System.Reflection.AssemblyTitleAttribute("SenicBilling.Application")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

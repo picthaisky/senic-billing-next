@@ -11,7 +11,8 @@ const read = (relPath) => fs.readFileSync(path.join(rootDir, relPath), 'utf8');
 
 test('Phase 19: LineWebhookController and AIAssistantController enforce CreditNote netting, overdue filtering, and App:FrontendBaseUrl', () => {
   const lineWebhook = read('backend/src/SenicBilling.API/Controllers/LineWebhookController.cs');
-  assert.match(lineWebhook, /t\.SubscriptionStatus != "Suspended"/);
+  // Suspended/blocked tenants are refused through the entitlement service.
+  assert.match(lineWebhook, /GetAccessAsync\(tenantId, ct\)\)\.MayWork/);
   assert.match(lineWebhook, /d\.DocumentType == DocumentType\.CreditNote \? -d\.GrandTotal : d\.GrandTotal/);
   assert.match(lineWebhook, /configuration\["App:FrontendBaseUrl"\] \?\? configuration\["Frontend:BaseUrl"\]/);
 
