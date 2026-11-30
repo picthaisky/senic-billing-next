@@ -7,6 +7,7 @@ using SenicBilling.Domain.Entities;
 using SenicBilling.Infrastructure.Auth;
 using SenicBilling.Infrastructure.Data;
 using SenicBilling.Infrastructure.Entitlements;
+using SenicBilling.Infrastructure.Payments;
 
 namespace SenicBilling.API.Controllers;
 
@@ -15,10 +16,6 @@ namespace SenicBilling.API.Controllers;
 [Authorize(Roles = "Admin,SystemAdmin,SuperAdmin")]
 public class AdminUsersController(SenicBillingDbContext dbContext) : ControllerBase
 {
-    private static bool IsReservedPlatformRole(string? role) =>
-        string.Equals(role?.Trim(), "SuperAdmin", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(role?.Trim(), "SystemAdmin", StringComparison.OrdinalIgnoreCase);
-
     [HttpGet]
     public async Task<ActionResult<ApiResponse<List<UserProfileDto>>>> GetUsers(CancellationToken ct)
     {
@@ -38,36 +35,44 @@ public class AdminUsersController(SenicBillingDbContext dbContext) : ControllerB
     {
         var tenantId = GetTenantId();
 
-        if (IsReservedPlatformRole(request.Role) && !User.IsPlatformAdmin())
+        if (!PlatformRoles.MayAssign(User, tenantId, request.Role))
         {
             return Forbid();
         }
+
+        if (Usernames.Clean(request.Username) is not { } username)
+            return BadRequest(new ApiResponse<UserProfileDto>(false, Usernames.InvalidMessage, null));
+        if (!PasswordRules.IsAcceptable(request.Password))
+            return BadRequest(new ApiResponse<UserProfileDto>(false, PasswordRules.Message, null));
 
         var userQuota = await EntitlementService.Resolve(HttpContext?.RequestServices, dbContext)
             .CheckCanAddUserAsync(tenantId, ct);
         if (!userQuota.Allowed)
             return BadRequest(new ApiResponse<UserProfileDto>(false, EntitlementMessages.ForUsers(userQuota), null));
 
-        if (await dbContext.AppUsers.AnyAsync(u => u.TenantId == tenantId && u.Username == request.Username, ct))
+        await using var transaction = await SubscriptionBilling.BeginAsync(dbContext, ct);
+        if (!await Usernames.TryReserveAsync(dbContext, username, ct))
         {
-            return BadRequest(new ApiResponse<UserProfileDto>(false, "ชื่อผู้ใช้งานนี้มีอยู่ในระบบแล้ว", null));
+            return BadRequest(new ApiResponse<UserProfileDto>(false, Usernames.TakenMessage, null));
         }
 
         var user = new AppUser
         {
             Id = Guid.NewGuid(),
             TenantId = tenantId,
-            Username = request.Username,
-            DisplayName = request.DisplayName ?? request.Username,
+            Username = username,
+            DisplayName = request.DisplayName ?? username,
             Email = request.Email,
             PasswordHash = HashPassword(request.Password),
-            Role = string.IsNullOrWhiteSpace(request.Role) ? "User" : request.Role.Trim(),
+            Role = PlatformRoles.Normalize(request.Role, "User"),
             IsActive = true,
             CreatedAt = DateTime.UtcNow
         };
 
         dbContext.AppUsers.Add(user);
         await dbContext.SaveChangesAsync(ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(ct);
 
         var dto = new UserProfileDto(user.Id, user.Username, user.DisplayName, user.Email, user.Role, user.IsActive);
         return Ok(new ApiResponse<UserProfileDto>(true, "สร้างผู้ใช้งานสำเร็จ", dto));
@@ -82,13 +87,16 @@ public class AdminUsersController(SenicBillingDbContext dbContext) : ControllerB
         if (user is null)
             return NotFound(new ApiResponse<UserProfileDto>(false, "ไม่พบผู้ใช้งาน", null));
 
+        if (!string.IsNullOrWhiteSpace(request.Password) && !PasswordRules.IsAcceptable(request.Password))
+            return BadRequest(new ApiResponse<UserProfileDto>(false, PasswordRules.Message, null));
+
         if (!string.IsNullOrWhiteSpace(request.Role))
         {
-            if (IsReservedPlatformRole(request.Role) && !User.IsPlatformAdmin())
+            if (!PlatformRoles.MayAssign(User, tenantId, request.Role))
             {
                 return Forbid();
             }
-            user.Role = request.Role.Trim();
+            user.Role = PlatformRoles.Normalize(request.Role, user.Role);
         }
 
         user.DisplayName = request.DisplayName ?? user.DisplayName;

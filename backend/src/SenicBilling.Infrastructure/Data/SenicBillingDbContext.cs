@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using SenicBilling.Domain.Entities;
 
 namespace SenicBilling.Infrastructure.Data;
@@ -25,6 +26,7 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
     public DbSet<RecurringInvoice> RecurringInvoices => Set<RecurringInvoice>();
     public DbSet<SubscriptionPlan> SubscriptionPlans => Set<SubscriptionPlan>();
     public DbSet<TenantSubscription> TenantSubscriptions => Set<TenantSubscription>();
+    public DbSet<GatewayChargeRecord> GatewayChargeRecords => Set<GatewayChargeRecord>();
     public DbSet<BillingInvoice> BillingInvoices => Set<BillingInvoice>();
     public DbSet<TenantUsageStat> TenantUsageStats => Set<TenantUsageStat>();
     public DbSet<ExpenseRecord> ExpenseRecords => Set<ExpenseRecord>();
@@ -41,6 +43,41 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
     public DbSet<AccountingPeriodLock> AccountingPeriodLocks => Set<AccountingPeriodLock>();
     public DbSet<PlatformAnnouncement> PlatformAnnouncements => Set<PlatformAnnouncement>();
     public DbSet<TenantEntitlement> TenantEntitlements => Set<TenantEntitlement>();
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        EndSessionsOfChangedUsers();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        EndSessionsOfChangedUsers();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    /// <summary>
+    /// Gives a user a new <see cref="AppUser.SecurityStamp"/> when the password, role or active flag
+    /// changes. It is here so that no path can forget it. The stamp is random, not a counter, so two
+    /// changes at the same time can never end with a stamp that some token already has.
+    /// </summary>
+    private void EndSessionsOfChangedUsers()
+    {
+        foreach (var entry in ChangeTracker.Entries<AppUser>().Where(e => e.State == EntityState.Modified).ToList())
+        {
+            if (HasChanged(entry.Property(u => u.Role)) ||
+                HasChanged(entry.Property(u => u.IsActive)) ||
+                (HasChanged(entry.Property(u => u.PasswordHash)) && !entry.Entity.KeepSessionsForHashUpgrade))
+            {
+                entry.Property(u => u.SecurityStamp).CurrentValue = Guid.NewGuid();
+            }
+
+            entry.Entity.KeepSessionsForHashUpgrade = false;
+        }
+    }
+
+    private static bool HasChanged<T>(PropertyEntry<AppUser, T> property) =>
+        property.IsModified && !EqualityComparer<T>.Default.Equals(property.OriginalValue, property.CurrentValue);
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -258,6 +295,8 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
                 .HasForeignKey(e => e.TenantId)
                 .OnDelete(DeleteBehavior.Restrict);
 
+            entity.Ignore(e => e.KeepSessionsForHashUpgrade);
+
             // Unique username per tenant
             entity.HasIndex(e => new { e.TenantId, e.Username }).IsUnique();
         });
@@ -400,6 +439,22 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
                 .WithMany()
                 .HasForeignKey(e => e.PlanId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // The charge id is the primary key: the database accepts each paid charge only once.
+        modelBuilder.Entity<GatewayChargeRecord>(entity =>
+        {
+            entity.HasKey(e => e.ChargeId);
+            entity.Property(e => e.ChargeId).HasMaxLength(100);
+            entity.Property(e => e.Purpose).IsRequired().HasMaxLength(20);
+            entity.Property(e => e.Currency).IsRequired().HasMaxLength(10);
+            entity.Property(e => e.Outcome).IsRequired().HasMaxLength(20);
+            entity.Property(e => e.ReviewReason).HasMaxLength(50);
+            entity.Property(e => e.Source).IsRequired().HasMaxLength(50);
+            entity.Property(e => e.ResolvedBy).HasMaxLength(100);
+            entity.HasIndex(e => new { e.Outcome, e.RecordedAt });
+            entity.HasIndex(e => e.TenantSubscriptionId);
+            entity.HasIndex(e => e.DocumentId);
         });
 
         modelBuilder.Entity<BillingInvoice>(entity =>
@@ -697,7 +752,8 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
             Username = "admin",
             DisplayName = "System Admin",
             Email = "admin@senic.local",
-            // SHA256 base64 for "admin123" -> JAvlGPq9JyTdtvBO6x2llnRI1+gxwIyPqCKAn3THIKk=
+            // Never change this row or its hash: EF would reset or delete the live account.
+            // SeededOwnerAdmin decides whether it can sign in.
             PasswordHash = "JAvlGPq9JyTdtvBO6x2llnRI1+gxwIyPqCKAn3THIKk=",
             Role = "Admin",
             IsActive = true,

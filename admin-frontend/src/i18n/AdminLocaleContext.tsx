@@ -36,6 +36,7 @@ export interface AdminTranslations {
     totalUsersChange: string;
     mrrLabel: string;
     mrrChange: string;
+    mrrOnPlatform: string;
     systemStatusLabel: string;
     recentTxTitle: string;
     colTenant: string;
@@ -83,8 +84,22 @@ export interface AdminTranslations {
     cancelBtn: string;
     createSuccessNotice: (name: string) => string;
     createFailedNotice: string;
+    changeFailedNotice: string;
+    managedNotice: string;
+    noEntitlement: string;
+    endedStatus: (status: string) => string;
+  };
+  duplicates: {
+    title: (count: number) => string;
+    help: string;
+    truncated: string;
+    active: string;
+    inactive: string;
+    lastLogin: (date: string) => string;
+    failed: string;
   };
   packages: {
+    managedNotice: string;
     title: string;
     subtitle: string;
     createBtn: string;
@@ -127,7 +142,53 @@ export interface AdminTranslations {
     confirmPaidBtn: string;
     updatingBtn: string;
     paidDone: string;
+    managedBill: string;
     markPaidFailed: string;
+    /** Texts for the error codes of the API. */
+    errors: Record<string, string>;
+    cycles: Record<string, string>;
+    decisions: Record<string, string>;
+    colBill: string;
+    billId: string;
+    billReference: string;
+    openReviewBadge: string;
+    openReviewWarning: string;
+    cancelBtn: string;
+    confirmOutsideTitle: string;
+    confirmOutsideNote: string;
+    confirmReviewBtn: string;
+    confirmReviewTitle: string;
+    confirmReviewNote: string;
+    confirmPeriodNote: string;
+    currentEndDate: string;
+    confirmedNotice: string;
+    unchangedNotice: string;
+    amountReceived: string;
+    amountExpected: string;
+    amountNotKnown: string;
+    amountConfirmedLabel: string;
+    reviewColFor: string;
+    reviewLoadFailed: string;
+    purposeBill: string;
+    purposeDocument: string;
+    notFound: string;
+    resolveBtn: string;
+    resolveTitle: string;
+    resolveNote: string;
+    resolveSubmitBtn: string;
+    resolvedNotice: string;
+    decisionLabel: string;
+    decisionPlaceholder: string;
+    referenceLabel: string;
+    referenceHint: string;
+    previousPage: string;
+    nextPage: string;
+    reviewTitle: string;
+    reviewSubtitle: string;
+    reviewColReference: string;
+    reviewColReason: string;
+    reviewColDate: string;
+    reviewReasons: Record<string, string>;
     loading: string;
     empty: string;
   };
@@ -203,6 +264,7 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
       totalUsersChange: 'ทุกองค์กรรวมกัน',
       mrrLabel: 'รายได้รายเดือน (MRR)',
       mrrChange: 'จากแพ็กเกจที่เปิดใช้งาน',
+      mrrOnPlatform: 'ดูรายได้บนระบบกลาง',
       systemStatusLabel: 'สถานะระบบ (System Status)',
       recentTxTitle: 'ประวัติการสมัครและต่ออายุแพ็กเกจล่าสุด (Recent SaaS Subscriptions)',
       colTenant: 'องค์กร (Tenant)',
@@ -250,8 +312,22 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
       cancelBtn: 'ยกเลิก',
       createSuccessNotice: (name) => `สร้างองค์กร "${name}" พร้อมคลังหลักและผังบัญชีเริ่มต้นสำเร็จ`,
       createFailedNotice: 'ไม่สามารถสร้างองค์กรได้ กรุณาตรวจสอบข้อมูลและลองอีกครั้ง',
+      changeFailedNotice: 'เปลี่ยนแปลงไม่สำเร็จ กรุณาลองอีกครั้ง',
+      managedNotice: 'องค์กร แพ็กเกจ และสถานะจัดการบนระบบกลาง หน้านี้แสดงสิทธิ์ใช้งานจริงที่ได้รับจากระบบกลาง และใช้ดูข้อมูลได้อย่างเดียว',
+      noEntitlement: 'ยังไม่ได้รับสิทธิ์ใช้งาน',
+      endedStatus: (status) => `${status} (หมดเวลาใช้งานแล้ว)`,
+    },
+    duplicates: {
+      title: (count) => `ชื่อผู้ใช้ที่ซ้ำกัน ${count} ชื่อ`,
+      help: 'บัญชีเหล่านี้ใช้ชื่อซ้ำกันมาก่อนที่ระบบจะกำหนดให้ชื่อไม่ซ้ำ ถ้ารหัสผ่านไม่เหมือนกันก็ยังเข้าสู่ระบบได้ แต่ขอลิงก์ตั้งรหัสผ่านใหม่ด้วยชื่อที่ซ้ำไม่ได้ กรุณาตกลงกับแต่ละองค์กรก่อนแก้ไข ระบบไม่เปลี่ยนชื่อให้เอง',
+      truncated: 'แสดงเพียงบางส่วน กรุณาใช้คำสั่งในคู่มือเพื่อดูรายการทั้งหมด',
+      active: 'ใช้งานอยู่',
+      inactive: 'ปิดใช้งาน',
+      lastLogin: (date) => `เข้าสู่ระบบล่าสุด ${date}`,
+      failed: 'ตรวจสอบชื่อผู้ใช้ที่ซ้ำกันไม่สำเร็จ กรุณาโหลดหน้านี้ใหม่',
     },
     packages: {
+      managedNotice: 'แพ็กเกจในหน้านี้ไม่มีผลต่อองค์กรที่จัดการบนระบบกลาง กรุณาจัดการแพ็กเกจบนระบบกลาง',
       title: 'แพ็กเกจราคา (Subscription Plans)',
       subtitle: 'จัดการแพ็กเกจและข้อจำกัด Quota ของแต่ละระดับ',
       createBtn: 'เพิ่มแพ็กเกจใหม่',
@@ -281,20 +357,92 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
     invoices: {
       title: 'บิลค่าบริการแพ็กเกจ (SaaS Billing Invoices)',
       subtitle: 'ตรวจสอบประวัติการสมัครและต่ออายุแพ็กเกจขององค์กรลูกค้าทั้งหมด',
-      filteredTotalLabel: 'ยอดรวมตามตัวกรอง',
-      searchPlaceholder: 'ค้นหาชื่อบริษัท หรือแพ็กเกจ...',
+      filteredTotalLabel: 'ยอดรวมในหน้านี้ (ราคาปัจจุบัน)',
+      searchPlaceholder: 'ค้นหาบริษัท แพ็กเกจ รหัสบิล รหัส Omise หรือเลขอ้างอิงการโอน...',
       filterAria: 'กรองสถานะบิล',
       filterAll: 'ทุกสถานะ',
       colTenant: 'องค์กร (Tenant)',
       colPlan: 'แพ็กเกจ',
-      colAmount: 'ยอดค่าบริการ',
+      colAmount: 'ราคาแพ็กเกจปัจจุบัน',
       colPeriod: 'รอบอายุการใช้งาน',
       colStatus: 'สถานะ',
       colManage: 'การจัดการ',
       confirmPaidBtn: 'ยืนยันชำระเงิน',
       updatingBtn: 'กำลังบันทึก...',
       paidDone: 'ชำระแล้ว',
+      managedBill: 'จัดการบนระบบกลาง',
       markPaidFailed: 'ไม่สามารถอัปเดตสถานะการชำระเงินได้',
+      errors: {
+        tenant_managed_by_platform: 'แพ็กเกจขององค์กรนี้จัดการบนระบบกลาง จึงยืนยันบิลที่นี่ไม่ได้ กรุณาบันทึกการชำระเงินบนระบบกลางหรือคืนเงิน',
+        tenant_blocked: 'องค์กรนี้ถูกระงับหรือปิดใช้งานอยู่ กรุณาเปิดใช้งานองค์กรก่อนยืนยันการชำระเงิน',
+        not_pending: 'บิลนี้ไม่ได้รอชำระแล้ว จึงยืนยันไม่ได้',
+        review_not_matched: 'เงินรายการนี้ไม่ได้รอตรวจสอบแล้ว หรือไม่ใช่ของบิลนี้ กรุณาโหลดหน้านี้ใหม่',
+        review_not_confirmable: 'ใช้เงินรายการนี้ยืนยันบิลไม่ได้ กรุณาคืนเงินหรือแก้ไขก่อน แล้วบันทึกผลการตรวจสอบ',
+        amount_not_confirmed: 'กรุณายืนยันว่าฝ่ายการเงินตรวจสอบยอดเงินและแพ็กเกจเดิมแล้ว',
+        not_under_review: 'เงินรายการนี้ไม่ได้รอการตรวจสอบ',
+        invalid_decision: 'กรุณาเลือกผลการตรวจสอบ และใส่เลขอ้างอิงหรือหมายเหตุสั้น ๆ',
+      },
+      cycles: { Monthly: 'รายเดือน', Yearly: 'รายปี' },
+      decisions: {
+        refunded: 'คืนเงินแล้ว',
+        duplicate_refunded: 'จ่ายซ้ำ และคืนเงินแล้ว',
+        recorded_manually: 'บันทึกรับเงินเองแล้ว',
+        no_action_needed: 'ตรวจสอบแล้ว ไม่ต้องทำอะไรเพิ่ม',
+      },
+      colBill: 'เลขอ้างอิงและรหัสบิล',
+      billId: 'รหัสบิล',
+      billReference: 'เลขอ้างอิงของบิล',
+      openReviewBadge: 'มีเงินรอตรวจสอบ',
+      openReviewWarning: 'บิลนี้มีเงินจาก Omise ที่รอตรวจสอบอยู่ ถ้าลูกค้าจ่ายด้วยเงินรายการนั้น ให้กดยกเลิก แล้วยืนยันจากรายการรอตรวจสอบแทน ถ้ายืนยันที่นี่ เงินรายการนั้นจะยังรอตรวจสอบต่อไป',
+      cancelBtn: 'ยกเลิก',
+      confirmOutsideTitle: 'ยืนยันเงินที่ได้รับนอก Omise',
+      confirmOutsideNote: 'ใช้เมื่อได้รับเงินโอนหรือเงินช่องทางอื่นนอก Omise เท่านั้น',
+      confirmReviewBtn: 'ยืนยันบิลนี้ด้วยเงินรายการนี้',
+      confirmReviewTitle: 'ยืนยันบิลด้วยเงินที่รอตรวจสอบ',
+      confirmReviewNote: 'ตรวจสอบรายการนี้ใน Omise ก่อนยืนยัน ระบบจะปิดเฉพาะเงินรายการนี้',
+      confirmPeriodNote: 'ระบบจะเพิ่ม 1 รอบบิลต่อจากเวลาที่เหลืออยู่ กรุณาตรวจสอบวันหมดอายุก่อนยืนยัน',
+      currentEndDate: 'วันหมดอายุปัจจุบัน',
+      confirmedNotice: 'ยืนยันการชำระเงินแล้ว องค์กรใช้งานได้ถึง {date}',
+      unchangedNotice: 'รายการนี้ดำเนินการไปแล้ว จึงไม่มีอะไรเปลี่ยนแปลง',
+      amountReceived: 'ยอดที่ได้รับ',
+      amountExpected: 'ยอดที่เรียกเก็บเดิม',
+      amountNotKnown: 'ไม่ทราบ',
+      amountConfirmedLabel: 'ฝ่ายการเงินตรวจสอบยอดเงินและแพ็กเกจเดิมแล้ว และตรงกับบิลนี้',
+      reviewColFor: 'ชำระสำหรับ',
+      reviewLoadFailed: 'โหลดรายการเงินรอตรวจสอบไม่สำเร็จ กรุณาโหลดหน้านี้ใหม่',
+      purposeBill: 'บิลแพ็กเกจ',
+      purposeDocument: 'เอกสาร',
+      notFound: 'ไม่พบข้อมูล',
+      resolveBtn: 'บันทึกผลการตรวจสอบ',
+      resolveTitle: 'บันทึกผลการตรวจสอบของฝ่ายการเงิน',
+      resolveNote: 'ขั้นตอนนี้ไม่ได้คืนเงินหรือบันทึกรับเงิน กรุณาคืนเงินหรือบันทึกรับเงินให้เสร็จก่อน เมื่อบันทึกแล้วจะแก้ไขไม่ได้ ถ้าไม่มีเงินของเอกสารที่รอตรวจสอบเหลืออยู่ และเอกสารยังไม่ได้ชำระ ลูกค้าจะชำระออนไลน์ได้อีก',
+      resolveSubmitBtn: 'บันทึกผล',
+      resolvedNotice: 'บันทึกผลการตรวจสอบแล้ว',
+      decisionLabel: 'ผลการตรวจสอบ',
+      decisionPlaceholder: 'เลือกผลการตรวจสอบ',
+      referenceLabel: 'เลขอ้างอิงหรือหมายเหตุ',
+      referenceHint: 'ไม่เกิน 200 ตัวอักษร ห้ามใส่รหัสผ่าน ข้อมูลบัตร หรือข้อมูลส่วนตัว ผู้ดูแลขององค์กรเห็นข้อความนี้ในบันทึกการใช้งานได้',
+      previousPage: 'ก่อนหน้า',
+      nextPage: 'ถัดไป',
+      reviewTitle: 'เงินที่ได้รับแล้วแต่ยังไม่ได้บันทึก',
+      reviewSubtitle: 'ตรวจสอบแต่ละรายการใน Omise ก่อน แล้วใช้เงินนั้นยืนยันบิล หรือคืนเงิน/บันทึกรับเงินให้เสร็จแล้วจึงบันทึกผลการตรวจสอบ (รายการเก่าสุดอยู่บนสุด)',
+      reviewColReference: 'รหัส Omise',
+      reviewColReason: 'สาเหตุ',
+      reviewColDate: 'วันที่ได้รับ',
+      reviewReasons: {
+        not_pending: 'บิลนี้ไม่ได้รอชำระแล้ว',
+        amount_unknown: 'ไม่ทราบยอดที่เรียกเก็บเดิม',
+        amount_mismatch: 'ยอดเงินหรือสกุลเงินไม่ตรง',
+        refunded: 'มีการคืนเงินใน Omise แล้ว',
+        tenant_blocked: 'องค์กรถูกระงับหรือปิดใช้งาน',
+        managed_by_platform: 'แพ็กเกจจัดการบนระบบกลางแล้ว กรุณาบันทึกเงินรายการนี้บนระบบกลางหรือคืนเงิน',
+        charge_id_not_unique: 'พบรหัส Omise นี้มากกว่าหนึ่งรายการ',
+        document_missing: 'ไม่พบเอกสาร',
+        document_already_paid: 'เอกสารชำระแล้วด้วยวิธีอื่น',
+        document_cancelled: 'เอกสารถูกยกเลิกหรือเป็นร่าง',
+        document_changed: 'ยอดเอกสารเปลี่ยนไปแล้ว',
+        accounting_period_locked: 'งวดบัญชีปิดแล้ว',
+      },
       loading: 'กำลังโหลดข้อมูลบิล...',
       empty: 'ไม่พบรายการบิลค่าบริการ',
     },
@@ -367,6 +515,7 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
       totalUsersChange: 'Across all tenants',
       mrrLabel: 'Monthly Recurring Revenue (MRR)',
       mrrChange: 'From active subscriptions',
+      mrrOnPlatform: 'See the platform for income',
       systemStatusLabel: 'System Status',
       recentTxTitle: 'Recent SaaS Subscriptions',
       colTenant: 'Organization (Tenant)',
@@ -414,8 +563,22 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
       cancelBtn: 'Cancel',
       createSuccessNotice: (name) => `Provisioned "${name}" with default warehouse & chart of accounts.`,
       createFailedNotice: 'Failed to create tenant organization. Please check the fields and try again.',
+      changeFailedNotice: 'The change was not saved. Please try again.',
+      managedNotice: 'Organizations, plans and statuses are managed on the platform. This page shows what the platform allows each organization now, and it can only be viewed.',
+      noEntitlement: 'No entitlement received',
+      endedStatus: (status) => `${status} (time has run out)`,
+    },
+    duplicates: {
+      title: (count) => `${count} user name(s) used by more than one account`,
+      help: 'These accounts are from before user names had to be unique. They can still sign in if their passwords differ, but the shared name cannot be used to get a password reset link. Agree each change with the organizations first. Nothing is renamed automatically.',
+      truncated: 'Only part of the list is shown. Use the query in the operator guide to see all of it.',
+      active: 'active',
+      inactive: 'inactive',
+      lastLogin: (date) => `last sign-in ${date}`,
+      failed: 'Shared user names could not be checked. Please reload this page.',
     },
     packages: {
+      managedNotice: 'The plans on this page have no effect on organizations that the platform manages. Manage their plans on the platform.',
       title: 'Subscription Plans',
       subtitle: 'Manage subscription pricing tiers and monthly quota limits',
       createBtn: 'Add New Plan',
@@ -445,20 +608,92 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
     invoices: {
       title: 'SaaS Billing Invoices',
       subtitle: 'Review subscription billing history and confirm tenant payments',
-      filteredTotalLabel: 'Filtered Total',
-      searchPlaceholder: 'Search company or plan...',
+      filteredTotalLabel: 'Total on This Page (Current Prices)',
+      searchPlaceholder: 'Search company, plan, bill id, charge id or bank reference...',
       filterAria: 'Filter invoice status',
       filterAll: 'All Statuses',
       colTenant: 'Organization (Tenant)',
       colPlan: 'Plan',
-      colAmount: 'Amount',
+      colAmount: 'Current Plan Price',
       colPeriod: 'Billing Period',
       colStatus: 'Status',
       colManage: 'Actions',
       confirmPaidBtn: 'Confirm Payment',
       updatingBtn: 'Saving...',
       paidDone: 'Paid',
+      managedBill: 'Managed on the platform',
       markPaidFailed: 'Failed to update payment status',
+      errors: {
+        tenant_managed_by_platform: 'The platform manages this organization\'s plan, so this bill cannot be confirmed here. Record the payment on the platform, or refund it.',
+        tenant_blocked: 'This organization is suspended or inactive. Activate it before you confirm the payment.',
+        not_pending: 'This bill is no longer waiting for payment, so it cannot be confirmed.',
+        review_not_matched: 'This payment is no longer under review, or it belongs to another bill. Reload this page.',
+        review_not_confirmable: 'This payment cannot confirm a bill. Refund or correct it first, then record the decision.',
+        amount_not_confirmed: 'Confirm that Finance has checked the original amount and plan.',
+        not_under_review: 'This payment is not under review.',
+        invalid_decision: 'Choose a decision and enter a short reference or note.',
+      },
+      cycles: { Monthly: 'Monthly', Yearly: 'Yearly' },
+      decisions: {
+        refunded: 'Refunded',
+        duplicate_refunded: 'Paid twice, and refunded',
+        recorded_manually: 'Recorded by hand',
+        no_action_needed: 'Checked, nothing more to do',
+      },
+      colBill: 'Reference and Bill ID',
+      billId: 'Bill ID',
+      billReference: 'Bill reference',
+      openReviewBadge: 'Has a payment under review',
+      openReviewWarning: 'This bill has an Omise payment under review. If that payment is for this bill, cancel and confirm it from the review list instead. If you confirm here, that payment stays under review.',
+      cancelBtn: 'Cancel',
+      confirmOutsideTitle: 'Confirm Money Received Outside Omise',
+      confirmOutsideNote: 'Use this only for a bank transfer, or other money received outside Omise.',
+      confirmReviewBtn: 'Confirm this bill with this payment',
+      confirmReviewTitle: 'Confirm a Bill with a Payment Under Review',
+      confirmReviewNote: 'Check this charge in Omise first. Only this payment is resolved.',
+      confirmPeriodNote: 'One billing period is added after any time that is left. Check the end date first.',
+      currentEndDate: 'Current end date',
+      confirmedNotice: 'Payment confirmed. The organization is now valid until {date}.',
+      unchangedNotice: 'This was already done, so nothing changed.',
+      amountReceived: 'Amount received',
+      amountExpected: 'Original charge',
+      amountNotKnown: 'Not known',
+      amountConfirmedLabel: 'Finance has checked the original amount and plan, and they match this bill.',
+      reviewColFor: 'Payment For',
+      reviewLoadFailed: 'The payments under review could not be loaded. Reload this page.',
+      purposeBill: 'Plan bill',
+      purposeDocument: 'Document',
+      notFound: 'Not found',
+      resolveBtn: 'Resolve',
+      resolveTitle: "Record Finance's Decision",
+      resolveNote: 'This does not refund or record any money. Refund the payment, or record it by hand, first. A decision cannot be changed. If no payment for a document is left under review and the document is still unpaid, the customer can pay it online again.',
+      resolveSubmitBtn: 'Save decision',
+      resolvedNotice: 'The decision was saved.',
+      decisionLabel: 'Decision',
+      decisionPlaceholder: 'Choose a decision',
+      referenceLabel: 'Reference or note',
+      referenceHint: "Up to 200 characters. Do not enter passwords, card data or private details. The organization's administrators can see this in their audit log.",
+      previousPage: 'Previous',
+      nextPage: 'Next',
+      reviewTitle: 'Payments Received but Not Applied',
+      reviewSubtitle: 'First check each charge in Omise. Then use it to confirm its bill, or refund it or record it by hand and resolve it. The oldest is first.',
+      reviewColReference: 'Omise Charge',
+      reviewColReason: 'Reason',
+      reviewColDate: 'Received',
+      reviewReasons: {
+        not_pending: 'The bill was no longer waiting for payment',
+        amount_unknown: 'The original charged amount is not known',
+        amount_mismatch: 'The amount or currency does not match',
+        refunded: 'Already refunded in Omise',
+        tenant_blocked: 'The organization is suspended or inactive',
+        managed_by_platform: 'The platform now manages the plan. Record this payment there, or refund it',
+        charge_id_not_unique: 'More than one record has this Omise charge',
+        document_missing: 'The document was not found',
+        document_already_paid: 'The document was already paid another way',
+        document_cancelled: 'The document is cancelled or a draft',
+        document_changed: 'The document total has changed',
+        accounting_period_locked: 'The accounting period is closed',
+      },
       loading: 'Loading billing invoices...',
       empty: 'No billing invoices found',
     },

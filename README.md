@@ -18,7 +18,7 @@
 - **Senic AI Assistant**: ระบบแชทบอทอัจฉริยะแบบลอยตัว (Floating Chat) ที่ช่วยตอบคำถามและให้คำแนะนำผู้ใช้งาน พร้อม Integrated Database Search
 - **Recurring Invoices**: ระบบตั้งเวลาสร้างเอกสารซ้ำอัตโนมัติ (Background Service) พร้อม Cron Job Scheduling (รองรับรายวัน, สัปดาห์, เดือน, ปี)
 - **Public Shared Links**: สามารถสร้างลิงก์สำหรับแชร์เอกสาร (Invoices, Quotations) ให้ลูกค้าเปิดดูผ่านเว็บได้ทันทีโดยไม่ต้องล็อกอิน
-- **Payment Gateway (Omise)**: รองรับการสร้าง Payment Link เพื่อให้ลูกค้าชำระเงินออนไลน์ และอัปเดตสถานะบิลอัตโนมัติ
+- **Payment Gateway (Omise)**: ลูกค้าชำระผ่าน PromptPay QR บนหน้าเอกสาร และอัปเดตสถานะบิลอัตโนมัติ (ปิดการสร้าง Payment Link แล้ว)
 
 ### 👥 Customer & Document Management
 - **Customer Branch Management**: รองรับระบบสาขาของลูกค้า (เช่น สำนักงานใหญ่ หรือ สาขาย่อย) เพื่อการออกใบกำกับภาษีที่ถูกต้องตามหลักสรรพากร
@@ -33,7 +33,7 @@
 - **SME Settings**: หน้าต่างจัดการ Profile องค์กรสำหรับลูกค้า นำโลโก้/ข้อมูลบริษัทไปแสดงผลลงใบแจ้งหนี้อัตโนมัติ
 
 ### 🚀 Premium SaaS & Enterprise Features
-- **SaaS Payment Integration**: รองรับการชำระเงินตัดบัตรเครดิตเพื่อเช่าแพ็กเกจ SaaS ทันทีผ่าน **Omise Payment Gateway**
+- **SaaS Payment Integration**: ชำระค่าแพ็กเกจ SaaS ผ่าน PromptPay (**Omise Payment Gateway**) หรือโอนเงิน (ปิดการชำระด้วยบัตรไว้ก่อน)
 - **Tax Reports & Excel Export**: ประมวลผลและส่งออกรายงานภาษีขายประจำเดือนในรูปแบบไฟล์ **Excel (.xlsx)** ด้วย `ClosedXML`
 - **LINE Integration**: ลูกค้า (Tenant) สามารถบันทึก LINE Notify Token เพื่อรับการแจ้งเตือนต่างๆ และสามารถ **แชร์ลิงก์เอกสารให้ลูกค้าผ่าน LINE ได้ทันที** ด้วยปุ่ม "Share to LINE"
 - **Role-based Access Control (RBAC)**: ระบบจัดการพนักงานภายในองค์กรแบบเจาะจงสิทธิ์ (Admin, Accountant, Sales, User) พร้อมระบบจัดการ Token ภายใน JWT

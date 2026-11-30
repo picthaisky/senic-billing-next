@@ -23,6 +23,14 @@ public static class PasswordHasher
         return $"{Prefix}${Iterations}${Convert.ToBase64String(salt)}${Convert.ToBase64String(hash)}";
     }
 
+    private static readonly Lazy<string> NobodysHash = new(() => HashPassword(Guid.NewGuid().ToString()));
+
+    /// <summary>
+    /// Does the work of one check that cannot succeed, so an unknown user name takes as long to
+    /// answer as a wrong password.
+    /// </summary>
+    public static void VerifyNothing(string password) => VerifyPassword(password, NobodysHash.Value, out _);
+
     public static bool VerifyPassword(string password, string storedHash, out bool needsUpgrade)
     {
         needsUpgrade = false;
@@ -54,7 +62,9 @@ public static class PasswordHasher
             }
         }
 
-        // Legacy unsalted SHA-256 fallback (for existing seeded/migrated accounts)
+        // Legacy unsalted SHA-256 fallback (for existing seeded/migrated accounts). It also does the
+        // work of the current format, so the time does not show which format an account has.
+        VerifyNothing(password);
         var legacyHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(password)));
         var matched = CryptographicOperations.FixedTimeEquals(
             Encoding.UTF8.GetBytes(legacyHash),

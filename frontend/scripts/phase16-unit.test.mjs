@@ -100,20 +100,20 @@ test('Phase 16: Backend RBAC controllers enforce platform role guards, reactivat
     path.join(repoRoot, 'backend/src/SenicBilling.API/Controllers/AdminUsersController.cs'),
     'utf8'
   );
-  assert.match(adminUsersCtrl, /IsReservedPlatformRole/);
+  assert.match(adminUsersCtrl, /PlatformRoles\.MayAssign\(User, tenantId, request\.Role\)/);
   assert.match(adminUsersCtrl, /!user\.IsActive && request\.IsActive/);
 
   const tenantUsersCtrl = fs.readFileSync(
     path.join(repoRoot, 'backend/src/SenicBilling.API/Controllers/TenantUsersController.cs'),
     'utf8'
   );
-  assert.match(tenantUsersCtrl, /IsReservedPlatformRole/);
+  assert.match(tenantUsersCtrl, /PlatformRoles\.MayAssign\(User, tenantId, req\.Role\)/);
 
   const adminRolesCtrl = fs.readFileSync(
     path.join(repoRoot, 'backend/src/SenicBilling.API/Controllers/AdminRolesController.cs'),
     'utf8'
   );
-  assert.match(adminRolesCtrl, /IsReservedPlatformRole/);
+  assert.match(adminRolesCtrl, /PlatformRoles\.MayAssign\(User, tenantId, request\.RoleName\)/);
 
   const userCtrl = fs.readFileSync(
     path.join(repoRoot, 'backend/src/SenicBilling.API/Controllers/UserController.cs'),

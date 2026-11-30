@@ -73,7 +73,17 @@ public class SmtpEmailService : IEmailService
     public Task SendPaymentReminderAsync(string to, string customerName, string documentNumber, decimal amount, DateTime dueDate, string paymentLink, CancellationToken ct = default)
     {
         var subject = $"แจ้งเตือนการชำระเงิน: {documentNumber}";
-        var body = $"เรียนคุณ {customerName},\n\nเอกสาร {documentNumber} ยอด {amount:N2} บาท จะครบกำหนดชำระในวันที่ {dueDate:dd/MM/yyyy}\n\nสามารถชำระผ่านลิงก์นี้: {paymentLink}\n\nขอบคุณครับ";
-        return SendEmailAsync(to, subject, body, ct);
+        return SendEmailAsync(
+            to, subject, PaymentReminderBody(customerName, documentNumber, amount, dueDate, paymentLink), ct);
+    }
+
+    /// <summary>Without a link, the customer is asked to contact the seller instead.</summary>
+    public static string PaymentReminderBody(
+        string customerName, string documentNumber, decimal amount, DateTime dueDate, string paymentLink)
+    {
+        var howToPay = string.IsNullOrEmpty(paymentLink)
+            ? "กรุณาติดต่อผู้ออกเอกสารเพื่อชำระเงิน"
+            : $"สามารถชำระผ่านลิงก์นี้: {paymentLink}";
+        return $"เรียนคุณ {customerName},\n\nเอกสาร {documentNumber} ยอด {amount:N2} บาท จะครบกำหนดชำระในวันที่ {dueDate:dd/MM/yyyy}\n\n{howToPay}\n\nขอบคุณครับ";
     }
 }

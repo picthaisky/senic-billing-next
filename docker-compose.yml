@@ -31,6 +31,8 @@ services:
       JwtSettings__Issuer: ${JWT_ISSUER:-SenicBillingNext}
       JwtSettings__Audience: ${JWT_AUDIENCE:-SenicBillingNextClient}
       JwtSettings__ExpiryMinutes: ${JWT_EXPIRY:-480}
+      # Optional, used once, then removed: see docs/security-release-notes.md.
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       Vapid__Subject: ${VAPID_SUBJECT:-mailto:admin@senic.co.th}
       Vapid__PublicKey: ${VAPID_PUBLIC_KEY}
       Vapid__PrivateKey: ${VAPID_PRIVATE_KEY}
@@ -59,6 +61,11 @@ services:
       PlatformIntegration__KeyHashes__0: ${PLATFORM_KEY_HASH:-}
       PlatformIntegration__KeyHashes__1: ${PLATFORM_KEY_HASH_NEXT:-}
       PlatformIntegration__EnforceEntitlements: ${PLATFORM_ENFORCE_ENTITLEMENTS:-false}
+      PlatformIntegration__ManageUrl: ${PLATFORM_MANAGE_URL:-}
+      # Sign-up on the login page. All optional: with none of them set it works as before.
+      Auth__SelfSignupEnabled: ${AUTH_SELF_SIGNUP_ENABLED:-true}
+      Auth__SelfSignupUrl: ${AUTH_SELF_SIGNUP_URL:-}
+      Auth__SelfSignupPlanId: ${AUTH_SELF_SIGNUP_PLAN_ID:-}
     volumes:
       - senic-app-data:/app/App_Data
     ports:

@@ -85,6 +85,12 @@ export default function ProfilePage() {
       setLoading(true);
       const res = await apiClient.put('/user/change-password', { currentPassword, newPassword });
       if (res.data.success) {
+        // A new password ends every session of this account. The answer has a new token for this
+        // browser, so the user stays signed in here.
+        const freshToken = res.data.data;
+        if (typeof freshToken === 'string' && freshToken && user) {
+          setAuth(freshToken, user);
+        }
         showMessage(t('profile.passwordSuccess'));
         setCurrentPassword('');
         setNewPassword('');

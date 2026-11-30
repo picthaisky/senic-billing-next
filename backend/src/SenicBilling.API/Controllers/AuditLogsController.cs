@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using SenicBilling.Application.DTOs;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Infrastructure.Data;
+using SenicBilling.Infrastructure.Data.Interceptors;
 
 namespace SenicBilling.API.Controllers;
 
@@ -59,6 +60,15 @@ public class AuditLogsController(SenicBillingDbContext dbContext) : ControllerBa
                 a.NewValues,
                 a.Timestamp))
             .ToListAsync(ct);
+
+        // Rows from before the audit log left out secrets still hold them.
+        items = items
+            .Select(i => i with
+            {
+                OldValues = AuditSecrets.ForReading(i.OldValues),
+                NewValues = AuditSecrets.ForReading(i.NewValues)
+            })
+            .ToList();
 
         var dto = new AuditLogPageDto(
             items,
@@ -140,8 +150,8 @@ public class AuditLogsController(SenicBillingDbContext dbContext) : ControllerBa
             ws.Cell(rowIdx, 3).Value = log.Action;
             ws.Cell(rowIdx, 4).Value = log.EntityName;
             ws.Cell(rowIdx, 5).Value = log.EntityId;
-            ws.Cell(rowIdx, 6).Value = log.OldValues ?? "";
-            ws.Cell(rowIdx, 7).Value = log.NewValues ?? "";
+            ws.Cell(rowIdx, 6).Value = AuditSecrets.ForReading(log.OldValues) ?? "";
+            ws.Cell(rowIdx, 7).Value = AuditSecrets.ForReading(log.NewValues) ?? "";
         }
 
         ws.Columns().AdjustToContents(1, 50);
@@ -197,8 +207,11 @@ public class AuditLogsController(SenicBillingDbContext dbContext) : ControllerBa
                 a.EntityName.Contains(term) ||
                 a.EntityId.Contains(term) ||
                 a.Action.Contains(term) ||
-                (a.OldValues != null && a.OldValues.Contains(term)) ||
-                (a.NewValues != null && a.NewValues.Contains(term)));
+                // A search must not reveal what is hidden, so it skips the values of automatic
+                // rows about records that have secret fields.
+                (!(AuditSecrets.Entities.Contains(a.EntityName) && AuditSecrets.AutomaticActions.Contains(a.Action)) &&
+                 ((a.OldValues != null && a.OldValues.Contains(term)) ||
+                  (a.NewValues != null && a.NewValues.Contains(term)))));
         }
 
         return query;

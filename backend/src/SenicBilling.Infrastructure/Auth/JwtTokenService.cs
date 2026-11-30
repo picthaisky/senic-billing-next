@@ -37,6 +37,16 @@ public class JwtTokenService(IConfiguration configuration)
             new(ClaimTypes.Role, user.Role)
         };
 
+        claims.Add(new Claim(
+            UserSessions.IssuedAtClaim,
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ClaimValueTypes.Integer64));
+
+        if (user.SecurityStamp is { } stamp)
+        {
+            claims.Add(new Claim(UserSessions.StampClaim, stamp.ToString()));
+        }
+
         if (!string.IsNullOrWhiteSpace(impersonatedBy))
         {
             claims.Add(new Claim("impersonatedBy", impersonatedBy));

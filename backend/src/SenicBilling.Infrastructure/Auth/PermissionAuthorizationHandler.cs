@@ -23,7 +23,8 @@ public class PermissionAuthorizationHandler : AuthorizationHandler<PermissionReq
             return;
         }
 
-        var roleClaim = context.User.FindFirst(c => c.Type == System.Security.Claims.ClaimTypes.Role)?.Value;
+        // Null for a reserved platform role outside the platform-owner tenant: it grants nothing.
+        var roleClaim = PlatformRoles.EffectiveRole(context.User);
         var tenantClaim = context.User.FindFirst("tenantId")?.Value;
 
         if (string.IsNullOrEmpty(roleClaim) || string.IsNullOrEmpty(tenantClaim))

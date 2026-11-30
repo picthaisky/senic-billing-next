@@ -109,6 +109,8 @@ public class LineWebhookController(
         return Ok(new { ok = true });
     }
 
+    /// <summary>Not an endpoint: it trusts the tenant it is given. Only a verified LINE message leads here.</summary>
+    [NonAction]
     public async Task<string?> BuildReplyTextAsync(Tenant tenant, string text, CancellationToken ct = default)
     {
         var normalized = text.Trim();

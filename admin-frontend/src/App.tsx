@@ -7,7 +7,7 @@ import PackagesList from './pages/PackagesList';
 import BillingInvoices from './pages/BillingInvoices';
 import AnnouncementsPage from './pages/AnnouncementsPage';
 import Sidebar from './components/Sidebar';
-import { saApiClient } from './services/apiClient';
+import { apiMessage, saApiClient } from './services/apiClient';
 import { useAdminLocale } from './i18n/AdminLocaleContext';
 
 interface AuthMeUser {
@@ -20,10 +20,8 @@ interface AuthMeUser {
 }
 
 function hasPlatformAdminPrivilege(user?: AuthMeUser | null): boolean {
-  if (!user) return false;
-  if (user.isPlatformAdmin) return true;
-  if (user.role === 'SuperAdmin' || user.role === 'SystemAdmin') return true;
-  return user.role === 'Admin' && user.tenantId === '00000000-0000-0000-0000-000000000001';
+  // Only the API decides: a role alone means nothing outside the platform-owner tenant.
+  return user?.isPlatformAdmin === true;
 }
 
 function App() {
@@ -119,8 +117,9 @@ function App() {
       } else {
         setError(t.login.invalidResponse);
       }
-    } catch {
-      setError(t.login.loginFailed);
+    } catch (err) {
+      // For example, how long to wait after too many attempts.
+      setError(apiMessage(err, t.login.loginFailed));
     } finally {
       setLoading(false);
     }

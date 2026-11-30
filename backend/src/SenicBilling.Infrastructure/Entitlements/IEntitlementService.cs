@@ -11,7 +11,20 @@ public interface IEntitlementService
     /// <summary>true when the entitlement snapshot is the source of truth.</summary>
     bool SnapshotMode { get; }
 
+    /// <summary>
+    /// true when the platform, and not this product, decides the tenant's plan: the snapshot is
+    /// enforced and this is not the platform-owner tenant, which always uses its own fields.
+    /// </summary>
+    bool IsManagedByPlatform(Guid tenantId) => SnapshotMode && tenantId != PlatformTenant.OwnerTenantId;
+
     Task<TenantAccess> GetAccessAsync(Guid tenantId, CancellationToken ct = default);
+
+    /// <summary>What to show about the tenant's entitlement, and why it may not work. It agrees with <see cref="GetAccessAsync"/>.</summary>
+    Task<EntitlementState> GetStateAsync(Guid tenantId, CancellationToken ct = default);
+
+    /// <summary>The entitlement state of these tenants. Every one is in the answer.</summary>
+    Task<IReadOnlyDictionary<Guid, EntitlementState>> GetStatesAsync(
+        IReadOnlyCollection<Guid> tenantIds, CancellationToken ct = default);
 
     /// <summary>Access for every tenant in one go (background workers). A tenant missing from the map is unknown.</summary>
     Task<IReadOnlyDictionary<Guid, TenantAccess>> GetAccessForAllTenantsAsync(CancellationToken ct = default);
@@ -27,4 +40,8 @@ public interface IEntitlementService
 
     /// <summary>Non-cancelled documents created in the current UTC month, counted exactly as the document limit counts them.</summary>
     Task<int> CountDocumentsThisMonthAsync(Guid tenantId, CancellationToken ct = default);
+
+    /// <summary>The same count for several tenants. One that is missing from the map has none.</summary>
+    Task<IReadOnlyDictionary<Guid, int>> CountDocumentsThisMonthAsync(
+        IReadOnlyCollection<Guid> tenantIds, CancellationToken ct = default);
 }

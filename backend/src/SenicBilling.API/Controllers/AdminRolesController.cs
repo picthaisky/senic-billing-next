@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using SenicBilling.API.Extensions;
 using SenicBilling.Application.DTOs;
 using SenicBilling.Domain.Entities;
+using SenicBilling.Infrastructure.Auth;
 using SenicBilling.Infrastructure.Data;
 
 namespace SenicBilling.API.Controllers;
@@ -13,10 +14,6 @@ namespace SenicBilling.API.Controllers;
 [Authorize(Roles = "Admin,SystemAdmin,SuperAdmin")]
 public class AdminRolesController(SenicBillingDbContext dbContext) : ControllerBase
 {
-    private static bool IsReservedPlatformRole(string? role) =>
-        string.Equals(role?.Trim(), "SuperAdmin", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(role?.Trim(), "SystemAdmin", StringComparison.OrdinalIgnoreCase);
-
     [HttpGet("permissions")]
     public async Task<ActionResult<ApiResponse<List<PermissionDto>>>> GetPermissions(CancellationToken ct)
     {
@@ -67,13 +64,13 @@ public class AdminRolesController(SenicBillingDbContext dbContext) : ControllerB
             return BadRequest(new ApiResponse<RoleWithPermissionsDto>(false, "ชื่อ Role ไม่ถูกต้อง", null));
         }
 
-        if (IsReservedPlatformRole(request.RoleName) && !User.IsPlatformAdmin())
+        var tenantId = GetTenantId();
+        if (!PlatformRoles.MayAssign(User, tenantId, request.RoleName))
         {
             return Forbid();
         }
 
-        var tenantId = GetTenantId();
-        var roleName = request.RoleName.Trim();
+        var roleName = PlatformRoles.Normalize(request.RoleName, string.Empty);
 
         // 1. Delete existing
         var existing = await dbContext.Set<RolePermission>()

@@ -12,11 +12,17 @@ using SenicBilling.Application.Services;
 using SenicBilling.Domain.Interfaces;
 using SenicBilling.Infrastructure.Data;
 using SenicBilling.Infrastructure.Entitlements;
+using SenicBilling.Infrastructure.Payments;
+using SenicBilling.Infrastructure.Services;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Domain.Enums;
 
 namespace SenicBilling.API.Controllers;
 
+/// <param name="UnderReview">
+/// A payment was received and is being checked: the customer must not pay again. Anyone with the
+/// link can read this, so it never says which payment, how much or why.
+/// </param>
 public record PublicDocumentPrintResponse(
     DocumentResponse Document,
     string CompanyName,
@@ -24,7 +30,8 @@ public record PublicDocumentPrintResponse(
     string? Phone,
     string? TaxId,
     string? BranchName,
-    string? LogoUrl
+    string? LogoUrl,
+    bool UnderReview = false
 );
 
 /// <summary>
@@ -81,12 +88,12 @@ public class SharedDocumentController(
                                         && callerTenantId == doc.TenantId;
         if (!isAuthenticatedSameTenant && doc.ViewedAt == null)
         {
-            doc.ViewedAt = DateTime.UtcNow;
-            if (doc.Status == DocumentStatus.Issued || doc.Status == DocumentStatus.Sent)
+            // This also refreshes doc, so the answer shows the latest status.
+            await DocumentPayments.ChangeAsync(dbContext, id, d =>
             {
-                doc.Status = DocumentStatus.Viewed;
-            }
-            await dbContext.SaveChangesAsync(ct);
+                DocumentPayments.SetViewed(d, DateTime.UtcNow);
+                return true;
+            }, ct);
         }
 
         var payload = new PublicDocumentPrintResponse(
@@ -96,7 +103,8 @@ public class SharedDocumentController(
             tenant?.Phone,
             tenant?.TaxId,
             tenant?.BranchName,
-            tenant?.LogoUrl
+            tenant?.LogoUrl,
+            await DocumentPayments.IsUnderReviewAsync(dbContext, doc, ct)
         );
 
         return Ok(new ApiResponse<PublicDocumentPrintResponse>(true, "สำเร็จ", payload));
@@ -320,12 +328,11 @@ public class SharedDocumentController(
 
         if (doc.ViewedAt == null)
         {
-            doc.ViewedAt = DateTime.UtcNow;
-            if (doc.Status == DocumentStatus.Issued || doc.Status == DocumentStatus.Sent)
+            await DocumentPayments.ChangeAsync(dbContext, id, d =>
             {
-                doc.Status = DocumentStatus.Viewed;
-            }
-            await dbContext.SaveChangesAsync(ct);
+                DocumentPayments.SetViewed(d, DateTime.UtcNow);
+                return true;
+            }, ct);
         }
 
         return Ok(new ApiResponse<bool>(true, "บันทึกการเปิดอ่านสำเร็จ", true));
@@ -362,33 +369,37 @@ public class SharedDocumentController(
             return BadRequest(new ApiResponse<DocumentApprovalResultDto>(false, "ไม่สามารถอนุมัติเอกสารที่ยกเลิกแล้วได้", null));
 
         var now = DateTime.UtcNow;
-        doc.CustomerApprovalStatus = CustomerApprovalStatus.Approved;
-        doc.ApprovedByName = request.SignerName.Trim();
-        doc.ApprovedAt = now;
-        doc.CustomerSignatureText = string.IsNullOrWhiteSpace(request.SignatureText)
-            ? request.SignerName.Trim()
-            : request.SignatureText.Trim();
-        doc.CustomerApprovalComment = string.IsNullOrWhiteSpace(request.Comment) ? null : request.Comment.Trim();
-        doc.ViewedAt ??= now;
-        if (doc.Status == DocumentStatus.Issued || doc.Status == DocumentStatus.Sent)
+        var approved = await DocumentPayments.ChangeAsync(dbContext, id, d =>
         {
-            doc.Status = DocumentStatus.Viewed;
-        }
-        doc.UpdatedAt = now;
+            // It may have been cancelled since the check above.
+            if (d.Status == DocumentStatus.Cancelled) return false;
 
-        dbContext.AuditLogs.Add(new AuditLog
-        {
-            Id = Guid.NewGuid(),
-            TenantId = doc.TenantId,
-            Username = doc.ApprovedByName,
-            Action = "CustomerApprove",
-            EntityName = "DocumentHeader",
-            EntityId = doc.Id.ToString(),
-            NewValues = $"{{\"signerName\":\"{doc.ApprovedByName}\",\"comment\":\"{doc.CustomerApprovalComment ?? ""}\"}}",
-            Timestamp = now
-        });
+            d.CustomerApprovalStatus = CustomerApprovalStatus.Approved;
+            d.ApprovedByName = request.SignerName.Trim();
+            d.ApprovedAt = now;
+            d.CustomerSignatureText = string.IsNullOrWhiteSpace(request.SignatureText)
+                ? request.SignerName.Trim()
+                : request.SignatureText.Trim();
+            d.CustomerApprovalComment = string.IsNullOrWhiteSpace(request.Comment) ? null : request.Comment.Trim();
+            DocumentPayments.SetViewed(d, now);
+            d.UpdatedAt = now;
 
-        await dbContext.SaveChangesAsync(ct);
+            dbContext.AuditLogs.Add(new AuditLog
+            {
+                Id = Guid.NewGuid(),
+                TenantId = d.TenantId,
+                Username = d.ApprovedByName,
+                Action = "CustomerApprove",
+                EntityName = "DocumentHeader",
+                EntityId = d.Id.ToString(),
+                NewValues = $"{{\"signerName\":\"{d.ApprovedByName}\",\"comment\":\"{d.CustomerApprovalComment ?? ""}\"}}",
+                Timestamp = now
+            });
+            return true;
+        }, ct);
+        if (approved is null)
+            return BadRequest(new ApiResponse<DocumentApprovalResultDto>(false, "ไม่สามารถอนุมัติเอกสารที่ยกเลิกแล้วได้", null));
+        doc = approved;
 
         await BroadcastAndNotifyCustomerDecisionAsync(doc, approved: true, ct);
 
@@ -459,30 +470,33 @@ public class SharedDocumentController(
         if (doc.Status is DocumentStatus.Cancelled or DocumentStatus.Paid)
             return BadRequest(new ApiResponse<bool>(false, "ไม่สามารถส่งแจ้งเตือนสำหรับเอกสารที่ชำระแล้วหรือยกเลิกแล้ว", false));
 
+        // The customer has already paid: nothing is sent, and the document stays as it is.
+        if (await DocumentPayments.IsUnderReviewAsync(dbContext, doc, ct))
+            return Conflict(new
+            {
+                success = false,
+                code = DocumentPayments.UnderReviewCode,
+                message = DocumentPayments.UnderReviewMessage,
+                data = false
+            });
+
         var tenant = await dbContext.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId, ct);
         var emailService = HttpContext?.RequestServices?.GetService<IEmailService>();
-        var paymentService = HttpContext?.RequestServices?.GetService<IPaymentService>();
         var lineNotify = HttpContext?.RequestServices?.GetService<ILineNotifyService>();
 
         var emailSent = false;
         if (emailService is not null && !string.IsNullOrWhiteSpace(doc.Customer?.Email))
         {
-            var paymentLink = paymentService is not null
-                ? await paymentService.CreatePaymentLinkAsync(doc.GrandTotal, $"Invoice {doc.DocumentNumber}", $"Payment Reminder for {doc.CustomerName}", doc.Id.ToString())
-                : null;
-            if (string.IsNullOrWhiteSpace(paymentLink))
-            {
-                var config = HttpContext?.RequestServices?.GetService<IConfiguration>();
-                var frontendBaseUrl = (config?["App:FrontendBaseUrl"] ?? "http://localhost:5173").Trim().TrimEnd('/');
-                paymentLink = $"{frontendBaseUrl}/print/{doc.Id}";
-            }
+            var reminderLink = new PaymentReminderLink(HttpContext?.RequestServices);
+            if (!reminderLink.IsUsable)
+                PaymentReminderLink.LogUnusable(HttpContext?.RequestServices?.GetService<ILogger<SharedDocumentController>>());
             await emailService.SendPaymentReminderAsync(
                 doc.Customer.Email,
                 doc.CustomerName ?? doc.Customer.Name,
                 doc.DocumentNumber,
                 doc.GrandTotal,
                 doc.DueDate ?? doc.DocumentDate,
-                paymentLink,
+                reminderLink.For(doc.Id),
                 ct);
             emailSent = true;
         }
@@ -496,13 +510,15 @@ public class SharedDocumentController(
                 ct);
         }
 
-        doc.LastReminderSentAt = DateTime.UtcNow;
-        doc.SentAt ??= doc.LastReminderSentAt;
-        if (doc.Status == DocumentStatus.Issued)
+        // The document may have been paid while the messages were sent.
+        await DocumentPayments.ChangeAsync(dbContext, id, d =>
         {
-            doc.Status = DocumentStatus.Sent;
-        }
-        await dbContext.SaveChangesAsync(ct);
+            d.LastReminderSentAt = DateTime.UtcNow;
+            d.SentAt ??= d.LastReminderSentAt;
+            if (d.Status == DocumentStatus.Issued)
+                d.Status = DocumentStatus.Sent;
+            return true;
+        }, ct);
 
         var summary = (emailSent, lineSent) switch
         {

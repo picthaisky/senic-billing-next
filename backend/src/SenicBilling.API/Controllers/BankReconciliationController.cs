@@ -11,6 +11,7 @@ using SenicBilling.Application.Interfaces;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Domain.Enums;
 using SenicBilling.Infrastructure.Data;
+using SenicBilling.Infrastructure.Payments;
 
 namespace SenicBilling.API.Controllers;
 
@@ -149,14 +150,14 @@ public class BankReconciliationController(
     public async Task<ActionResult<ApiResponse<object>>> AutoReconcile(CancellationToken ct)
     {
         var tenantId = GetTenantId();
+        // Read only to choose the matches. Each match reads its records again under their locks.
         var pending = await dbContext.BankStatementTransactions
+            .AsNoTracking()
             .Where(t => t.TenantId == tenantId && (t.MatchStatus == BankMatchStatus.Unmatched || t.MatchStatus == BankMatchStatus.Suggested))
             .OrderBy(t => t.TransactionDate)
             .ToListAsync(ct);
 
         var (docs, exps) = await LoadCandidatesAsync(tenantId, ct);
-        var docLookup = docs.ToDictionary(d => d.Id);
-        var expLookup = exps.ToDictionary(e => e.Id);
         var matchedDocIds = new HashSet<Guid>();
         var matchedExpIds = new HashSet<Guid>();
         var username = GetUsername();
@@ -181,9 +182,9 @@ public class BankReconciliationController(
                     chosen = exactCandidates.FirstOrDefault(d => ContainsReference(tx, d.DocumentNumber));
                 }
 
-                if (chosen is not null && !await accountingService.IsPeriodLockedAsync(tenantId, tx.TransactionDate, ct))
+                if (chosen is not null &&
+                    (await MatchDocumentAsync(tenantId, tx.Id, chosen.Id, automatic: true, username, ct)).Match is not null)
                 {
-                    await ApplyDocumentMatchAsync(tx, docLookup[chosen.Id], username, ct);
                     matchedDocIds.Add(chosen.Id);
                     matchedCount++;
                     continue;
@@ -200,16 +201,14 @@ public class BankReconciliationController(
                     ? expCandidates[0]
                     : expCandidates.FirstOrDefault(e => ContainsReference(tx, e.VoucherNumber) || (!string.IsNullOrEmpty(e.TaxInvoiceNumber) && ContainsReference(tx, e.TaxInvoiceNumber)));
 
-                if (chosenExp is not null && !await accountingService.IsPeriodLockedAsync(tenantId, tx.TransactionDate, ct))
+                if (chosenExp is not null &&
+                    (await MatchExpenseAsync(tenantId, tx.Id, chosenExp.Id, automatic: true, username, ct)).Match is not null)
                 {
-                    await ApplyExpenseMatchAsync(tx, expLookup[chosenExp.Id], username, ct);
                     matchedExpIds.Add(chosenExp.Id);
                     matchedCount++;
                 }
             }
         }
-
-        await dbContext.SaveChangesAsync(ct);
 
         return Ok(new ApiResponse<object>(
             true,
@@ -225,47 +224,12 @@ public class BankReconciliationController(
         if (!request.DocumentId.HasValue && !request.ExpenseId.HasValue)
             return BadRequest(new ApiResponse<BankStatementTransactionDto>(false, "กรุณาเลือกเอกสารหรือใบสำคัญจ่ายที่ต้องการจับคู่", null));
 
-        var tx = await dbContext.BankStatementTransactions
-            .FirstOrDefaultAsync(t => t.Id == id && t.TenantId == tenantId, ct);
-        if (tx is null)
-            return NotFound(new ApiResponse<BankStatementTransactionDto>(false, "ไม่พบรายการเดินบัญชี", null));
-        if (tx.MatchStatus == BankMatchStatus.Matched)
-            return BadRequest(new ApiResponse<BankStatementTransactionDto>(false, "รายการนี้ถูกจับคู่แล้ว", null));
-
-        if (await accountingService.IsPeriodLockedAsync(tenantId, tx.TransactionDate, ct))
-            return BadRequest(new ApiResponse<BankStatementTransactionDto>(false, $"งวดบัญชี {tx.TransactionDate.Month:D2}/{tx.TransactionDate.Year} ถูกปิดงวดแล้ว", null));
-
         var username = GetUsername();
-        if (request.DocumentId.HasValue)
-        {
-            if (tx.DepositAmount <= 0)
-                return BadRequest(new ApiResponse<BankStatementTransactionDto>(false, "รายการเงินเข้าเท่านั้นที่สามารถจับคู่กับใบแจ้งหนี้/ใบกำกับภาษีได้", null));
-
-            var doc = await dbContext.DocumentHeaders
-                .FirstOrDefaultAsync(d => d.Id == request.DocumentId.Value && d.TenantId == tenantId, ct);
-            if (doc is null)
-                return NotFound(new ApiResponse<BankStatementTransactionDto>(false, "ไม่พบเอกสารที่เลือก", null));
-            if (doc.Status == DocumentStatus.Cancelled || doc.Status == DocumentStatus.Paid)
-                return BadRequest(new ApiResponse<BankStatementTransactionDto>(false, "เอกสารนี้ไม่สามารถบันทึกการรับชำระได้", null));
-
-            await ApplyDocumentMatchAsync(tx, doc, username, ct);
-        }
-        else if (request.ExpenseId.HasValue)
-        {
-            if (tx.WithdrawalAmount <= 0)
-                return BadRequest(new ApiResponse<BankStatementTransactionDto>(false, "รายการเงินออกเท่านั้นที่สามารถจับคู่กับใบสำคัญจ่ายได้", null));
-
-            var expense = await dbContext.ExpenseRecords
-                .FirstOrDefaultAsync(e => e.Id == request.ExpenseId.Value && e.TenantId == tenantId, ct);
-            if (expense is null)
-                return NotFound(new ApiResponse<BankStatementTransactionDto>(false, "ไม่พบใบสำคัญจ่ายที่เลือก", null));
-            if (expense.Status == ExpenseStatus.Cancelled)
-                return BadRequest(new ApiResponse<BankStatementTransactionDto>(false, "ไม่สามารถจับคู่ใบสำคัญจ่ายที่ยกเลิกแล้ว", null));
-
-            await ApplyExpenseMatchAsync(tx, expense, username, ct);
-        }
-
-        await dbContext.SaveChangesAsync(ct);
+        var result = request.DocumentId is { } documentId
+            ? await MatchDocumentAsync(tenantId, id, documentId, automatic: false, username, ct)
+            : await MatchExpenseAsync(tenantId, id, request.ExpenseId!.Value, automatic: false, username, ct);
+        if (result.Match is not { } tx)
+            return result.Problem!;
 
         var (docs, exps) = await LoadCandidatesAsync(tenantId, ct);
         return Ok(new ApiResponse<BankStatementTransactionDto>(true, "จับคู่และกระทบยอดรายการสำเร็จ", MapTransactionWithSuggestion(tx, docs, exps)));
@@ -275,6 +239,11 @@ public class BankReconciliationController(
     public async Task<ActionResult<ApiResponse<bool>>> IgnoreTransaction(Guid id, CancellationToken ct)
     {
         var tenantId = GetTenantId();
+
+        // It may be matched at this moment.
+        await using var transaction = await SubscriptionBilling.BeginAsync(dbContext, ct);
+        await LockBankTransactionAsync(id, ct);
+
         var tx = await dbContext.BankStatementTransactions
             .FirstOrDefaultAsync(t => t.Id == id && t.TenantId == tenantId, ct);
         if (tx is null)
@@ -287,6 +256,8 @@ public class BankReconciliationController(
         tx.MatchedAt = DateTime.UtcNow;
         tx.MatchedBy = GetUsername();
         await dbContext.SaveChangesAsync(ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(ct);
 
         return Ok(new ApiResponse<bool>(true, "ทำเครื่องหมายไม่เกี่ยวข้องสำเร็จ", true));
     }
@@ -296,6 +267,7 @@ public class BankReconciliationController(
     private async Task<(List<DocumentHeader> docs, List<ExpenseRecord> exps)> LoadCandidatesAsync(Guid tenantId, CancellationToken ct)
     {
         var docs = await dbContext.DocumentHeaders
+            .AsNoTracking()
             .Where(d => d.TenantId == tenantId &&
                         d.Status != DocumentStatus.Draft &&
                         d.Status != DocumentStatus.Paid &&
@@ -308,6 +280,7 @@ public class BankReconciliationController(
             .ToListAsync(ct);
 
         var exps = await dbContext.ExpenseRecords
+            .AsNoTracking()
             .Where(e => e.TenantId == tenantId &&
                         e.Status == ExpenseStatus.Approved)
             .OrderByDescending(e => e.ExpenseDate)
@@ -317,7 +290,102 @@ public class BankReconciliationController(
         return (docs, exps);
     }
 
-    private async Task ApplyDocumentMatchAsync(BankStatementTransaction tx, DocumentHeader doc, string? username, CancellationToken ct)
+    /// <param name="Match">The matched bank transaction, or null when nothing was changed.</param>
+    private sealed record MatchResult(BankStatementTransaction? Match, ActionResult? Problem = null, DocumentHeader? Document = null);
+
+    private static DocumentPayments.Outcome<MatchResult> Refused(ActionResult problem) =>
+        DocumentPayments.Refuse(new MatchResult(null, problem));
+
+    private static ApiResponse<BankStatementTransactionDto> Problem(string message) => new(false, message, null);
+
+    /// <summary>
+    /// Lock it after the document and before an expense. Two requests then cannot use the same
+    /// bank transaction.
+    /// </summary>
+    private async Task LockBankTransactionAsync(Guid transactionId, CancellationToken ct)
+    {
+        if (dbContext.Database.IsNpgsql())
+            await dbContext.Database.ExecuteSqlAsync(
+                $"""SELECT 1 FROM "BankStatementTransactions" WHERE "Id" = {transactionId} FOR NO KEY UPDATE""", ct);
+    }
+
+    /// <summary>Locks and reads the bank transaction. The result says why it cannot be used, if so.</summary>
+    private async Task<(BankStatementTransaction? Tx, ActionResult? Problem)> OpenBankTransactionAsync(
+        Guid tenantId, Guid transactionId, bool automatic, CancellationToken ct)
+    {
+        await LockBankTransactionAsync(transactionId, ct);
+        var tx = await dbContext.BankStatementTransactions
+            .FirstOrDefaultAsync(t => t.Id == transactionId && t.TenantId == tenantId, ct);
+        if (tx is null)
+            return (null, NotFound(Problem("ไม่พบรายการเดินบัญชี")));
+        if (tx.MatchStatus == BankMatchStatus.Matched || (automatic && tx.MatchStatus == BankMatchStatus.Ignored))
+            return (null, BadRequest(Problem("รายการนี้ถูกจับคู่แล้ว")));
+        if (await accountingService.IsPeriodLockedAsync(tenantId, tx.TransactionDate, ct))
+            return (null, BadRequest(Problem($"งวดบัญชี {tx.TransactionDate.Month:D2}/{tx.TransactionDate.Year} ถูกปิดงวดแล้ว")));
+        return (tx, null);
+    }
+
+    /// <summary>
+    /// Pays the document with the bank transaction, under the lock an online payment takes, so the
+    /// two cannot both pay it. Messages go out only after everything is saved.
+    /// </summary>
+    private async Task<MatchResult> MatchDocumentAsync(
+        Guid tenantId, Guid transactionId, Guid documentId, bool automatic, string? username, CancellationToken ct)
+    {
+        var result = await DocumentPayments.InLockAsync(dbContext, documentId, async () =>
+        {
+            var (tx, problem) = await OpenBankTransactionAsync(tenantId, transactionId, automatic, ct);
+            if (tx is null)
+                return Refused(problem!);
+            if (tx.DepositAmount <= 0)
+                return Refused(BadRequest(Problem("รายการเงินเข้าเท่านั้นที่สามารถจับคู่กับใบแจ้งหนี้/ใบกำกับภาษีได้")));
+
+            var doc = await dbContext.DocumentHeaders
+                .FirstOrDefaultAsync(d => d.Id == documentId && d.TenantId == tenantId, ct);
+            if (doc is null)
+                return Refused(NotFound(Problem("ไม่พบเอกสารที่เลือก")));
+            if (doc.Status is DocumentStatus.Cancelled or DocumentStatus.Paid ||
+                // The automatic choice was made before the lock: it must still be right.
+                (automatic && (doc.Status == DocumentStatus.Draft || !IsExactDocumentMatch(tx, doc))))
+                return Refused(BadRequest(Problem("เอกสารนี้ไม่สามารถบันทึกการรับชำระได้")));
+
+            var message = await ApplyDocumentMatchAsync(tx, doc, username, ct);
+            return message is not null
+                ? Refused(BadRequest(Problem(message)))
+                : DocumentPayments.Save(new MatchResult(tx, Document: doc));
+        }, ct);
+
+        if (result is { Match: { } matched, Document: { } paid })
+            await NotifyMatchedAsync(matched, paid, ct);
+        return result;
+    }
+
+    private async Task<MatchResult> MatchExpenseAsync(
+        Guid tenantId, Guid transactionId, Guid expenseId, bool automatic, string? username, CancellationToken ct)
+    {
+        await using var transaction = await SubscriptionBilling.BeginAsync(dbContext, ct);
+        var (tx, problem) = await OpenBankTransactionAsync(tenantId, transactionId, automatic, ct);
+        if (tx is null)
+            return new MatchResult(null, problem);
+        if (tx.WithdrawalAmount <= 0)
+            return new MatchResult(null, BadRequest(Problem("รายการเงินออกเท่านั้นที่สามารถจับคู่กับใบสำคัญจ่ายได้")));
+
+        var expense = await dbContext.ExpenseRecords
+            .FirstOrDefaultAsync(e => e.Id == expenseId && e.TenantId == tenantId, ct);
+        if (expense is null)
+            return new MatchResult(null, NotFound(Problem("ไม่พบใบสำคัญจ่ายที่เลือก")));
+        if (expense.Status == ExpenseStatus.Cancelled)
+            return new MatchResult(null, BadRequest(Problem("ไม่สามารถจับคู่ใบสำคัญจ่ายที่ยกเลิกแล้ว")));
+
+        ApplyExpenseMatch(tx, expense, username);
+        await dbContext.SaveChangesAsync(ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(ct);
+        return new MatchResult(tx);
+    }
+
+    /// <returns>Why the payment could not be posted, or null when it was. The caller saves or rolls back.</returns>
+    private async Task<string?> ApplyDocumentMatchAsync(BankStatementTransaction tx, DocumentHeader doc, string? username, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
         doc.Status = DocumentStatus.Paid;
@@ -343,8 +411,12 @@ public class BankReconciliationController(
         });
 
         await dbContext.SaveChangesAsync(ct);
-        await accountingService.PostPaymentAsync(doc, doc.GrandTotal, username, ct);
+        return await DocumentPayments.PostTodayAsync(
+            accountingService, doc.TenantId, a => a.PostPaymentAsync(doc, doc.GrandTotal, username, ct), ct);
+    }
 
+    private async Task NotifyMatchedAsync(BankStatementTransaction tx, DocumentHeader doc, CancellationToken ct)
+    {
         if (hubContext is not null)
         {
             await hubContext.Clients.Group($"Tenant_{doc.TenantId}")
@@ -364,7 +436,7 @@ public class BankReconciliationController(
         }
     }
 
-    private static Task ApplyExpenseMatchAsync(BankStatementTransaction tx, ExpenseRecord expense, string? username, CancellationToken ct)
+    private static void ApplyExpenseMatch(BankStatementTransaction tx, ExpenseRecord expense, string? username)
     {
         var now = DateTime.UtcNow;
         expense.Status = ExpenseStatus.Paid;
@@ -375,7 +447,6 @@ public class BankReconciliationController(
         tx.MatchedExpenseNumber = expense.VoucherNumber;
         tx.MatchedAt = now;
         tx.MatchedBy = username;
-        return Task.CompletedTask;
     }
 
     private static bool IsExactDocumentMatch(BankStatementTransaction tx, DocumentHeader d)

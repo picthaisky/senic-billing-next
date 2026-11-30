@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Infrastructure.Auth;
 using SenicBilling.Infrastructure.Data;
+using SenicBilling.Infrastructure.Entitlements;
 
 namespace SenicBilling.API.Services;
 
@@ -15,7 +16,10 @@ public static class TenantImpersonationHelper
 {
     public record Issued(string Token, AppUser TargetUser, DateTime ExpiresAt);
 
-    /// <returns>null when the tenant has no active user to sign in as.</returns>
+    /// <returns>
+    /// null when the tenant has no active user to sign in as. A user with a reserved platform role
+    /// is never chosen, and the platform-owner tenant is always refused.
+    /// </returns>
     public static async Task<Issued?> IssueAsync(
         SenicBillingDbContext dbContext,
         JwtTokenService jwtTokenService,
@@ -26,9 +30,13 @@ public static class TenantImpersonationHelper
         string? correlationId = null,
         CancellationToken ct = default)
     {
+        if (tenant.Id == PlatformTenant.OwnerTenantId)
+            return null;
+
         var targetUser = await dbContext.AppUsers
             .IgnoreQueryFilters()
-            .Where(u => u.TenantId == tenant.Id && u.IsActive)
+            .Where(u => u.TenantId == tenant.Id && u.IsActive &&
+                        !PlatformRoles.ReservedLowercase.Contains(u.Role.Trim().ToLower()))
             .OrderByDescending(u => u.Role == "Admin" ? 3 : u.Role == "Manager" ? 2 : 1)
             .ThenBy(u => u.CreatedAt)
             .FirstOrDefaultAsync(ct);
@@ -62,7 +70,8 @@ public static class TenantImpersonationHelper
 
         await dbContext.SaveChangesAsync(ct);
 
-        // Without an explicit lifetime the token lives for JwtSettings:ExpiryMinutes (8 hours by default).
+        // The token carries the user's security stamp, so it also ends when that user changes.
+        // Without an explicit lifetime it lives for JwtSettings:ExpiryMinutes (8 hours by default).
         return new Issued(token, targetUser, now.Add(lifetime ?? TimeSpan.FromHours(8)));
     }
 }

@@ -1,16 +1,19 @@
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using SenicBilling.Infrastructure.Services;
 using SenicBilling.Domain.Interfaces;
 using SenicBilling.Infrastructure.Auth;
 using SenicBilling.Infrastructure.Data;
+using SenicBilling.Infrastructure.Entitlements;
 using SenicBilling.Application.Interfaces;
 using SenicBilling.Infrastructure.HealthChecks;
 using SenicBilling.API.Extensions;
 using SenicBilling.API.Hubs;
 using SenicBilling.API.PlatformIntegration;
+using SenicBilling.API.Security;
 using SenicBilling.API.Services;
 using Minio;
 
@@ -43,7 +46,10 @@ builder.Services.AddDbContext<SenicBillingDbContext>((sp, options) =>
 // Authentication (JWT)
 // ──────────────────────────────────────────────
 var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-var secretKey = jwtSettings["SecretKey"] ?? "SenicBillingNextSuperSecretKey2026!@#$%^&*()_+1234567890";
+// A missing, short or publicly known key is never used: a random one takes its place for this
+// process. JwtTokenService reads the same setting, so signing and validation always agree.
+var jwtKeyProblem = JwtSigningKey.EnsureUsable(builder.Configuration, builder.Environment.IsDevelopment());
+var secretKey = jwtSettings["SecretKey"]!;
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
@@ -72,7 +78,10 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                     context.Token = accessToken;
                 }
                 return Task.CompletedTask;
-            }
+            },
+            // Before any policy, role attribute, hub or permission check reads the token. It also
+            // ends the sessions of a user whose password, role or active flag has changed.
+            OnTokenValidated = SessionValidation.ValidateAsync
         };
     });
 
@@ -95,12 +104,20 @@ builder.Services.AddHttpClient<ILineNotifyService, LineNotifyService>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
 builder.Services.AddScoped<IAccountingService, AccountingService>();
 builder.Services.AddScoped<DevelopmentDataSeeder>();
+builder.Services.AddScoped<TenantGate>();
+
+// Limits for sign-in, password reset and sign-up. They are kept in this process's memory.
+builder.Services.Configure<AuthThrottleOptions>(builder.Configuration.GetSection(AuthThrottleOptions.SectionName));
+builder.Services.AddSingleton<AuthThrottle>();
+builder.Services.AddSingleton<KnownBrowser>();
+builder.Services.AddSingleton<PasswordResetQueue>();
 
 // ──────────────────────────────────────────────
 // Background Jobs (Hosted Services)
 // ──────────────────────────────────────────────
 builder.Services.AddHostedService<SenicBilling.Infrastructure.BackgroundJobs.RecurringInvoiceWorker>();
 builder.Services.AddHostedService<SenicBilling.Infrastructure.BackgroundJobs.OverdueMonitorWorker>();
+builder.Services.AddHostedService<PasswordResetWorker>();
 
 // MinIO Storage
 var minioEndpoint = builder.Configuration["Minio:Endpoint"] ?? "localhost:9000";
@@ -129,7 +146,10 @@ builder.Services.AddHostedService<SystemMonitorService>();
 // ──────────────────────────────────────────────
 // SignalR
 // ──────────────────────────────────────────────
-builder.Services.AddSignalR();
+builder.Services.AddSingleton<HubSessions>();
+builder.Services.AddSingleton<HubSessionFilter>();
+builder.Services.AddSignalR(options => options.AddFilter<HubSessionFilter>());
+builder.Services.AddHostedService<HubSessionMonitor>();
 
 // ──────────────────────────────────────────────
 // CORS (for React frontend)
@@ -181,6 +201,17 @@ builder.Services.AddSwaggerGen();
 
 var app = builder.Build();
 
+if (jwtKeyProblem != JwtKeyProblem.None)
+{
+    // The key itself is never logged.
+    app.Logger.Log(
+        app.Environment.IsDevelopment() ? LogLevel.Information : LogLevel.Critical,
+        "JwtSettings:SecretKey (JWT_SECRET) is not usable: {Problem}. A random key is used until this process stops, so every restart signs all users out, and several instances cannot share sign-ins. Set a private random key of at least {MinimumBytes} bytes.",
+        jwtKeyProblem, JwtSigningKey.MinimumBytes);
+}
+
+SelfSignup.LogProblems(app.Configuration, app.Logger);
+
 // ──────────────────────────────────────────────
 // Middleware Pipeline
 // ──────────────────────────────────────────────
@@ -191,6 +222,12 @@ using (var scope = app.Services.CreateScope())
 
     var seeder = scope.ServiceProvider.GetRequiredService<DevelopmentDataSeeder>();
     await seeder.EnsureSubscriptionPlansAsync();
+
+    await SeededOwnerAdmin.Default.ApplyBootstrapAsync(
+        dbContext,
+        builder.Configuration[SeededOwnerAdmin.BootstrapPasswordKey],
+        app.Environment.IsDevelopment(),
+        app.Logger);
 
     if (app.Environment.IsDevelopment())
     {
@@ -216,10 +253,15 @@ app.UseForwardedHeaders(new ForwardedHeadersOptions
 
 app.UseCors("AllowFrontend");
 app.UseAuthentication();
+// While entitlements are enforced: one check for every endpoint, so a new one is covered as well.
+app.UseMiddleware<TenantGateMiddleware>();
 app.UseAuthorization();
 app.MapHealthChecks("/health");
 app.MapHealthChecks("/api/health");
 app.MapControllers();
-app.MapHub<SenicBillingHub>("/hubs/billing");
+// While entitlements are enforced, a live connection ends when its token does.
+var enforceEntitlements = app.Services
+    .GetRequiredService<Microsoft.Extensions.Options.IOptions<PlatformIntegrationOptions>>().Value.EnforceEntitlements;
+app.MapHub<SenicBillingHub>("/hubs/billing", o => o.CloseOnAuthenticationExpiration = enforceEntitlements);
 
 app.Run();

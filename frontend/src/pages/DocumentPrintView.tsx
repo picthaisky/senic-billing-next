@@ -3,7 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { Printer, ChevronLeft, Download, CreditCard, RefreshCw, FileCode, QrCode, CheckCircle2, PenTool, XCircle, X } from 'lucide-react';
+import { Printer, ChevronLeft, Download, RefreshCw, FileCode, QrCode, CheckCircle2, Clock, PenTool, XCircle, X } from 'lucide-react';
 import A4DocumentTemplate, { type DocumentData } from '../components/forms/A4DocumentTemplate';
 import PaymentModal from '../components/payments/PaymentModal';
 import { apiClient } from '../services/apiClient';
@@ -36,6 +36,7 @@ export default function DocumentPrintView() {
     documentNumber: string;
     status: string;
     grandTotal: number;
+    underReview: boolean;
     customerApprovalStatus?: string;
     approvedByName?: string | null;
     approvedAt?: string | null;
@@ -67,6 +68,7 @@ export default function DocumentPrintView() {
           documentNumber: doc.documentNumber || '',
           status: String(doc.status || ''),
           grandTotal: Number(doc.grandTotal || 0),
+          underReview: payload?.underReview === true,
           customerApprovalStatus: doc.customerApprovalStatus ? String(doc.customerApprovalStatus) : 'Pending',
           approvedByName: doc.approvedByName || null,
           approvedAt: doc.approvedAt || null,
@@ -229,6 +231,8 @@ export default function DocumentPrintView() {
 
   if (!data) return <div className="p-10 text-center">{t('printView.loading')}</div>;
 
+  const canStillBePaid = rawDoc !== null && rawDoc.status !== 'Paid' && rawDoc.status !== 'Cancelled';
+
   return (
     <div className="min-h-screen bg-gray-100 flex flex-col pb-20">
 
@@ -242,32 +246,12 @@ export default function DocumentPrintView() {
         </button>
 
         <div className="flex gap-2 items-center flex-wrap">
-          {rawDoc && rawDoc.status !== 'Paid' && rawDoc.status !== 'Cancelled' && (
+          {canStillBePaid && !rawDoc.underReview && (
             <button
               onClick={() => setIsPaymentModalOpen(true)}
               className="btn btn-primary flex items-center gap-1.5"
             >
               <QrCode size={16} /> {t('printView.payPromptPay')}
-            </button>
-          )}
-
-          {isAuthenticated && rawDoc?.status !== 'Cancelled' && (
-            <button
-              onClick={async () => {
-                try {
-                  const res = await apiClient.post(`/payments/${id}/payment-link`);
-                  const url = res.data?.paymentUrl || res.data?.data?.paymentUrl;
-                  if (url) {
-                    navigator.clipboard.writeText(url);
-                    alert(t('printView.linkCopied', { url }));
-                  }
-                } catch {
-                  alert(t('printView.linkError'));
-                }
-              }}
-              className="btn border border-[var(--color-primary)] text-[var(--color-primary)] hover:bg-[var(--color-primary-50)] flex items-center gap-1.5"
-            >
-              <CreditCard size={16} /> {t('printView.createPayLink')}
             </button>
           )}
 
@@ -314,6 +298,19 @@ export default function DocumentPrintView() {
 
       {/* ──────────────── CUSTOMER ONLINE APPROVAL / E-SIGNATURE BAR ──────────────── */}
       <div className="no-print max-w-[210mm] w-full mx-auto px-4 pt-4 space-y-3">
+        {canStillBePaid && rawDoc.underReview && (
+          <div
+            role="status"
+            className="rounded-xl border border-amber-500/30 bg-amber-50 px-4 py-3 text-sm text-amber-900 flex items-start gap-2.5"
+          >
+            <Clock size={20} className="text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">{t('paymentCallback.reviewTitle')}</p>
+              <p className="text-xs text-amber-800 mt-0.5">{t('paymentCallback.reviewDesc')}</p>
+            </div>
+          </div>
+        )}
+
         {approvalBanner && (
           <div
             className={`rounded-xl border px-4 py-3 text-sm flex items-center justify-between ${
@@ -413,6 +410,7 @@ export default function DocumentPrintView() {
             setIsPaymentModalOpen(false);
             fetchData();
           }}
+          onUnderReview={() => void fetchData()}
         />
       )}
 

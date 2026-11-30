@@ -7,6 +7,7 @@ using SenicBilling.Domain.Entities;
 using SenicBilling.Infrastructure.Auth;
 using SenicBilling.Infrastructure.Data;
 using SenicBilling.Infrastructure.Entitlements;
+using SenicBilling.Infrastructure.Payments;
 
 namespace SenicBilling.API.Controllers;
 
@@ -21,10 +22,6 @@ public class TenantUsersController : ControllerBase
     {
         _dbContext = dbContext;
     }
-
-    private static bool IsReservedPlatformRole(string? role) =>
-        string.Equals(role?.Trim(), "SuperAdmin", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(role?.Trim(), "SystemAdmin", StringComparison.OrdinalIgnoreCase);
 
     private Guid GetTenantId() => User.GetTenantId();
 
@@ -47,37 +44,42 @@ public class TenantUsersController : ControllerBase
     {
         var tenantId = GetTenantId();
 
-        if (IsReservedPlatformRole(req.Role) && !User.IsPlatformAdmin())
+        if (!PlatformRoles.MayAssign(User, tenantId, req.Role))
         {
             return Forbid();
         }
+
+        if (Usernames.Clean(req.Username) is not { } username)
+            return BadRequest(new ApiResponse<object>(false, Usernames.InvalidMessage, null));
+        if (!PasswordRules.IsAcceptable(req.Password))
+            return BadRequest(new ApiResponse<object>(false, PasswordRules.Message, null));
 
         var userQuota = await EntitlementService.Resolve(HttpContext?.RequestServices, _dbContext)
             .CheckCanAddUserAsync(tenantId, ct);
         if (!userQuota.Allowed)
             return BadRequest(new ApiResponse<object>(false, EntitlementMessages.ForUsers(userQuota), null));
 
-        var existingUser = await _dbContext.AppUsers
-            .AnyAsync(u => u.TenantId == tenantId && u.Username == req.Username, ct);
-
-        if (existingUser)
-            return Conflict(new ApiResponse<object>(false, "ชื่อผู้ใช้นี้มีในระบบแล้ว", null));
+        await using var transaction = await SubscriptionBilling.BeginAsync(_dbContext, ct);
+        if (!await Usernames.TryReserveAsync(_dbContext, username, ct))
+            return Conflict(new ApiResponse<object>(false, Usernames.TakenMessage, null));
 
         var user = new AppUser
         {
             Id = Guid.NewGuid(),
             TenantId = tenantId,
-            Username = req.Username,
+            Username = username,
             DisplayName = req.DisplayName,
             Email = req.Email,
             PasswordHash = HashPassword(req.Password),
-            Role = string.IsNullOrWhiteSpace(req.Role) ? "User" : req.Role.Trim(),
+            Role = PlatformRoles.Normalize(req.Role, "User"),
             IsActive = true,
             CreatedAt = DateTime.UtcNow
         };
 
         _dbContext.AppUsers.Add(user);
         await _dbContext.SaveChangesAsync(ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(ct);
 
         return Ok(new ApiResponse<UserProfileDto>(true, "เพิ่มผู้ใช้สำเร็จ", 
             new UserProfileDto(user.Id, user.Username, user.DisplayName, user.Email, user.Role, user.IsActive)));
@@ -92,12 +94,12 @@ public class TenantUsersController : ControllerBase
         
         if (user == null) return NotFound("User not found");
 
-        if (IsReservedPlatformRole(req.Role) && !User.IsPlatformAdmin())
+        if (!PlatformRoles.MayAssign(User, tenantId, req.Role))
         {
             return Forbid();
         }
         
-        user.Role = string.IsNullOrWhiteSpace(req.Role) ? user.Role : req.Role.Trim();
+        user.Role = PlatformRoles.Normalize(req.Role, user.Role);
         await _dbContext.SaveChangesAsync(ct);
 
         return Ok(new ApiResponse<object>(true, "อัปเดตสิทธิ์สำเร็จ", null));

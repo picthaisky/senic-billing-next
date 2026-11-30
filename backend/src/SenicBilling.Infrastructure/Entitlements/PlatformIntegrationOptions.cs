@@ -20,8 +20,20 @@ public sealed class PlatformIntegrationOptions
     /// <summary>false = enforce from Tenant/SubscriptionPlan (legacy); true = enforce from the entitlement snapshot.</summary>
     public bool EnforceEntitlements { get; set; }
 
-    /// <summary>Lifetime of a login issued through the integration API's impersonation operation.</summary>
+    /// <summary>
+    /// Lifetime of a login issued through the integration API's impersonation operation. With
+    /// EnforceEntitlements it is the limit for the old console's "sign in as" too.
+    /// </summary>
     public int ImpersonationMinutes { get; set; } = 60;
+
+    /// <summary>
+    /// Optional https page where customers manage their plan or get help. It is shown only while
+    /// entitlements are enforced. Any other kind of address is ignored.
+    /// </summary>
+    public string? ManageUrl { get; set; }
+
+    /// <summary><see cref="ManageUrl"/> when it may be shown, otherwise null.</summary>
+    public string? ManageLink => EnforceEntitlements ? Auth.HttpsLink.Parse(ManageUrl) : null;
 }
 
 public static class PlatformTenant

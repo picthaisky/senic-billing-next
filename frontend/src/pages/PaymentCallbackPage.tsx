@@ -11,6 +11,7 @@ interface CallbackStatusPayload {
   documentType: string;
   status: string;
   isPaid: boolean;
+  underReview: boolean;
   grandTotal: number;
   paymentStatus: string;
 }
@@ -85,6 +86,8 @@ export default function PaymentCallbackPage() {
   };
 
   const locale = i18n.language === 'en' ? 'en-US' : 'th-TH';
+  // The payment was received but is being checked: the customer must not pay again.
+  const underReview = result?.underReview === true;
 
   return (
     <div className="min-h-screen flex items-center justify-center p-4 bg-[var(--color-bg)]">
@@ -108,6 +111,12 @@ export default function PaymentCallbackPage() {
                 <h1 className="text-xl font-bold text-[var(--color-text)]">{t('paymentCallback.paidTitle')}</h1>
                 <p className="text-sm text-[var(--color-text-muted)]">{t('paymentCallback.paidDesc')}</p>
               </>
+            ) : underReview ? (
+              <>
+                <Clock size={60} className="mx-auto text-amber-500" />
+                <h1 className="text-xl font-bold text-[var(--color-text)]">{t('paymentCallback.reviewTitle')}</h1>
+                <p className="text-sm text-[var(--color-text-muted)]">{t('paymentCallback.reviewDesc')}</p>
+              </>
             ) : (
               <>
                 <Clock size={60} className="mx-auto text-amber-500" />
@@ -130,7 +139,11 @@ export default function PaymentCallbackPage() {
               <div className="flex justify-between">
                 <span className="text-[var(--color-text-muted)]">{t('paymentCallback.status')}</span>
                 <span className={`font-semibold ${result.isPaid ? 'text-emerald-600' : 'text-amber-600'}`}>
-                  {result.isPaid ? t('paymentCallback.statusPaid') : t('paymentCallback.statusPending')}
+                  {result.isPaid
+                    ? t('paymentCallback.statusPaid')
+                    : underReview
+                      ? t('paymentCallback.statusReview')
+                      : t('paymentCallback.statusPending')}
                 </span>
               </div>
             </div>

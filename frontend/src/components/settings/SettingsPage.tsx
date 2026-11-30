@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Building2, Mail, Phone, MapPin, Save, Bell, BellOff, Send, Languages, Crown, CheckCircle2, Upload, Image as ImageIcon, Loader2, QrCode, CreditCard, Landmark, X } from 'lucide-react';
+import { Building2, Mail, Phone, MapPin, Save, Bell, BellOff, Send, Languages, Crown, CheckCircle2, Upload, Image as ImageIcon, Loader2, QrCode, Landmark, X } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
 import { usePushNotifications } from '../../hooks/usePushNotifications';
 import { useTranslation } from 'react-i18next';
@@ -9,6 +9,7 @@ import TenantBackupCard from './TenantBackupCard';
 import SettingsPwaCard from './SettingsPwaCard';
 import { apiClient } from '../../services/apiClient';
 import { getApiErrorMessage } from '../../utils/errorUtils';
+import { EntitlementSummary, QuotaMeter, type EntitlementData } from '../subscription/SubscriptionSummary';
 
 interface SubscriptionData {
   subscriptionStatus: string;
@@ -22,11 +23,16 @@ interface SubscriptionData {
     maxDocumentsPerMonth: number;
     features?: string;
   } | null;
+  /** True while the platform decides the plan. Nothing can be bought here then. */
+  managedByPlatform?: boolean;
+  manageUrl?: string | null;
+  entitlement?: EntitlementData | null;
+  /** A limit of null means unlimited. */
   usage: {
     currentMonthDocuments: number;
-    maxDocumentsPerMonth: number;
+    maxDocumentsPerMonth: number | null;
     currentUsers: number;
-    maxUsers: number;
+    maxUsers: number | null;
   };
   availablePlans: Array<{
     id: string;
@@ -50,8 +56,7 @@ export default function SettingsPage() {
   const [subscription, setSubscription] = useState<SubscriptionData | null>(null);
   const [checkoutPlan, setCheckoutPlan] = useState<SubscriptionData['availablePlans'][number] | null>(null);
   const [billingCycle, setBillingCycle] = useState<'Monthly' | 'Yearly'>('Monthly');
-  const [paymentMethod, setPaymentMethod] = useState<'promptpay' | 'card' | 'bank_transfer'>('promptpay');
-  const [cardTokenInput, setCardTokenInput] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<'promptpay' | 'bank_transfer'>('promptpay');
   const [checkoutPending, setCheckoutPending] = useState<{
     subscriptionId: string;
     paymentMethod: string;
@@ -59,6 +64,7 @@ export default function SettingsPage() {
     chargeId: string;
     amount: number;
     planName: string;
+    underReview?: boolean;
   } | null>(null);
   const [isCheckingStatus, setIsCheckingStatus] = useState(false);
   const pushNotifications = usePushNotifications();
@@ -150,7 +156,6 @@ export default function SettingsPage() {
     setCheckoutPlan(plan);
     setBillingCycle('Monthly');
     setPaymentMethod('promptpay');
-    setCardTokenInput('');
     setCheckoutPending(null);
   };
 
@@ -163,6 +168,9 @@ export default function SettingsPage() {
         setCheckoutPending(null);
         setCheckoutPlan(null);
         alert(t('settings.upgradePlanSuccess', { planName }));
+      } else if (res.data?.underReview) {
+        // Received but not applied: stop asking, and tell the customer not to pay again.
+        setCheckoutPending((current) => (current ? { ...current, underReview: true } : current));
       }
     } catch {
       // Keep waiting cleanly on temporary network hiccups
@@ -172,7 +180,7 @@ export default function SettingsPage() {
   }, [fetchSubscription, t]);
 
   useEffect(() => {
-    if (!checkoutPending || checkoutPending.paymentMethod !== 'promptpay') return;
+    if (!checkoutPending || checkoutPending.paymentMethod !== 'promptpay' || checkoutPending.underReview) return;
     const timer = window.setInterval(() => {
       void handleCheckCheckoutStatus(checkoutPending.subscriptionId, checkoutPending.planName);
     }, 5000);
@@ -185,17 +193,12 @@ export default function SettingsPage() {
       ? checkoutPlan.yearlyPrice
       : checkoutPlan.monthlyPrice;
 
-    if (payableAmount > 0 && paymentMethod === 'card' && !cardTokenInput.trim()) {
-      alert(t('settings.cardTokenRequired'));
-      return;
-    }
-
     try {
       setIsUpgradingPlan(checkoutPlan.id);
       const res = await apiClient.post('/subscriptions/checkout', {
         planId: checkoutPlan.id,
-        cardToken: paymentMethod === 'card' ? cardTokenInput.trim() : '',
         billingCycle,
+        // A free plan takes no payment; the API accepts 'card' only there.
         paymentMethod: payableAmount <= 0 ? 'card' : paymentMethod,
       });
 
@@ -218,6 +221,13 @@ export default function SettingsPage() {
       }
     } catch (err) {
       alert(getApiErrorMessage(err, t('settings.upgradePlanError')));
+      // The plan moved to the platform while this page was open: show what counts now.
+      const code = (err as { response?: { data?: { code?: unknown } } })?.response?.data?.code;
+      if (code === 'tenant_managed_by_platform') {
+        setCheckoutPlan(null);
+        setCheckoutPending(null);
+        await fetchSubscription();
+      }
     } finally {
       setIsUpgradingPlan(null);
     }
@@ -475,61 +485,40 @@ export default function SettingsPage() {
                 {t('settings.subscriptionSubtitle')}
               </p>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="badge badge-success">
-                {subscription.currentPlan?.name || 'Pro Business'}
-              </span>
-              {subscription.subscriptionValidUntil && (
-                <span className="text-xs text-[var(--color-text-muted)]">
-                  {t('settings.validUntil', { date: new Date(subscription.subscriptionValidUntil).toLocaleDateString(i18n.language === 'en' ? 'en-GB' : 'th-TH') })}
+            {!subscription.managedByPlatform && (
+              <div className="flex items-center gap-2">
+                <span className={`badge ${subscription.currentPlan ? 'badge-success' : 'badge-neutral'}`}>
+                  {subscription.currentPlan?.name || t('subscription.noPlan')}
                 </span>
-              )}
-            </div>
+                {subscription.subscriptionValidUntil && (
+                  <span className="text-xs text-[var(--color-text-muted)]">
+                    {t('settings.validUntil', { date: new Date(subscription.subscriptionValidUntil).toLocaleDateString(i18n.language === 'en' ? 'en-GB' : 'th-TH') })}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
+
+          {subscription.managedByPlatform && subscription.entitlement && (
+            <EntitlementSummary entitlement={subscription.entitlement} manageUrl={subscription.manageUrl} />
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="p-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-secondary)]">
-              <div className="flex justify-between text-sm font-medium mb-2">
-                <span>{t('settings.quotaDocsLabel')}</span>
-                <span className="font-bold text-[var(--color-primary)]">
-                  {subscription.usage.currentMonthDocuments} / {subscription.usage.maxDocumentsPerMonth.toLocaleString(i18n.language === 'en' ? 'en-US' : 'th-TH')} {t('settings.quotaDocsUnit')}
-                </span>
-              </div>
-              <div className="w-full h-2.5 bg-[var(--color-border)] rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-[var(--color-primary)] rounded-full transition-all"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      (subscription.usage.currentMonthDocuments / Math.max(1, subscription.usage.maxDocumentsPerMonth)) * 100
-                    )}%`,
-                  }}
-                />
-              </div>
-            </div>
-
-            <div className="p-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-secondary)]">
-              <div className="flex justify-between text-sm font-medium mb-2">
-                <span>{t('settings.quotaUsersLabel')}</span>
-                <span className="font-bold text-[var(--color-primary)]">
-                  {subscription.usage.currentUsers} / {subscription.usage.maxUsers.toLocaleString(i18n.language === 'en' ? 'en-US' : 'th-TH')} {t('settings.quotaUsersUnit')}
-                </span>
-              </div>
-              <div className="w-full h-2.5 bg-[var(--color-border)] rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-[var(--color-primary)] rounded-full transition-all"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      (subscription.usage.currentUsers / Math.max(1, subscription.usage.maxUsers)) * 100
-                    )}%`,
-                  }}
-                />
-              </div>
-            </div>
+            <QuotaMeter
+              label={t('settings.quotaDocsLabel')}
+              unit={t('settings.quotaDocsUnit')}
+              used={subscription.usage.currentMonthDocuments}
+              max={subscription.usage.maxDocumentsPerMonth}
+            />
+            <QuotaMeter
+              label={t('settings.quotaUsersLabel')}
+              unit={t('settings.quotaUsersUnit')}
+              used={subscription.usage.currentUsers}
+              max={subscription.usage.maxUsers}
+            />
           </div>
 
-          {subscription.availablePlans?.length > 0 && (
+          {!subscription.managedByPlatform && subscription.availablePlans?.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
               {subscription.availablePlans.map((plan) => {
                 const isCurrent = subscription.currentPlan?.id === plan.id;
@@ -720,7 +709,23 @@ export default function SettingsPage() {
 
             {checkoutPending ? (
               <div className="space-y-4 text-center">
-                {checkoutPending.paymentMethod === 'promptpay' ? (
+                {checkoutPending.underReview ? (
+                  <div className="space-y-4">
+                    <div role="status" className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-800">
+                      {t('settings.paymentUnderReview', { reference: checkoutPending.chargeId })}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCheckoutPlan(null);
+                        setCheckoutPending(null);
+                      }}
+                      className="btn btn-primary w-full"
+                    >
+                      {t('settings.closeModal')}
+                    </button>
+                  </div>
+                ) : checkoutPending.paymentMethod === 'promptpay' ? (
                   <>
                     <p className="text-sm text-[var(--color-text-secondary)]">
                       {t('settings.promptPayScanHint')}
@@ -828,14 +833,6 @@ export default function SettingsPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setPaymentMethod('card')}
-                        className={`w-full p-3 rounded-xl border flex items-center gap-3 text-sm ${paymentMethod === 'card' ? 'border-[var(--color-primary)] bg-[var(--color-primary-50)]/40 font-semibold' : 'border-[var(--color-border)]'}`}
-                      >
-                        <CreditCard size={18} className="text-[var(--color-primary)]" />
-                        <span>{t('settings.methodCard')}</span>
-                      </button>
-                      <button
-                        type="button"
                         onClick={() => setPaymentMethod('bank_transfer')}
                         className={`w-full p-3 rounded-xl border flex items-center gap-3 text-sm ${paymentMethod === 'bank_transfer' ? 'border-[var(--color-primary)] bg-[var(--color-primary-50)]/40 font-semibold' : 'border-[var(--color-border)]'}`}
                       >
@@ -843,21 +840,6 @@ export default function SettingsPage() {
                         <span>{t('settings.methodBankTransfer')}</span>
                       </button>
                     </div>
-
-                    {paymentMethod === 'card' && (
-                      <div>
-                        <label className="block text-xs font-medium mb-1 text-[var(--color-text-secondary)]">
-                          {t('settings.cardTokenLabel')}
-                        </label>
-                        <input
-                          type="text"
-                          value={cardTokenInput}
-                          onChange={(e) => setCardTokenInput(e.target.value)}
-                          placeholder={t('settings.cardTokenPlaceholder')}
-                          className="input-field"
-                        />
-                      </div>
-                    )}
                   </div>
                 )}
 

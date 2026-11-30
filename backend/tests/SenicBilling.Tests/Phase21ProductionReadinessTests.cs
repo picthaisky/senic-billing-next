@@ -31,22 +31,15 @@ namespace SenicBilling.Tests;
 
 public class Phase21ProductionReadinessTests
 {
-    private sealed class ConfigurablePaymentService(bool verifyResult) : IPaymentService
+    private sealed class ConfigurablePaymentService(bool paid) : IPaymentService
     {
         public Task<(string ChargeId, string QrCodeUrl)> CreatePromptPayChargeAsync(decimal amount, string referenceId, string returnUrl = "") =>
             Task.FromResult(("chrg_promptpay_p21", "https://promptpay.example/qr/p21.png"));
 
-        public Task<string> CreatePaymentLinkAsync(decimal amount, string title, string description, string referenceId) =>
-            Task.FromResult("https://pay.example/p21");
-
-        public Task<bool> VerifyChargeAsync(string chargeId) =>
-            Task.FromResult(verifyResult);
-
-        public Task<string> CreateCustomerAsync(string email, string description, string cardToken) =>
-            Task.FromResult("cust_p21");
-
-        public Task<string> CreateCardChargeAsync(decimal amount, string customerId, string referenceId) =>
-            Task.FromResult("chrg_card_p21");
+        public Task<PaymentChargeLookup> GetChargeAsync(string chargeId, CancellationToken ct = default) =>
+            Task.FromResult(paid
+                ? PaymentChargeLookup.Found(new PaymentCharge(chargeId, "successful", true, 99_000, "THB"))
+                : PaymentChargeLookup.NotFound);
     }
 
     private sealed class StubHubContext : IHubContext<SenicBillingHub>
@@ -367,9 +360,28 @@ public class Phase21ProductionReadinessTests
             Status = DocumentStatus.Issued,
             GrandTotal = 500m
         });
+        db.PaymentTransactions.Add(new PaymentTransaction
+        {
+            TenantId = tenantId,
+            DocumentId = docId,
+            Amount = 500m,
+            PaymentMethod = "promptpay",
+            GatewayReference = "chrg_fake_doc"
+        });
+        var planId = Guid.NewGuid();
+        db.SubscriptionPlans.Add(new SubscriptionPlan { Id = planId, Name = "Pro", MonthlyPrice = 990m, IsActive = true });
+        db.TenantSubscriptions.Add(new TenantSubscription
+        {
+            TenantId = tenantId,
+            PlanId = planId,
+            Status = "Pending",
+            PaymentMethod = "promptpay",
+            OmiseChargeId = "chrg_fake_sub",
+            ChargedAmountSatang = 99_000
+        });
         await db.SaveChangesAsync();
 
-        var unverifiedService = new ConfigurablePaymentService(verifyResult: false);
+        var unverifiedService = new ConfigurablePaymentService(paid: false);
         var payCtrl = new PaymentsController(db, unverifiedService, new StubHubContext(), new StubLineNotifyService(), NullLogger<PaymentsController>.Instance);
         var subCtrl = new TenantSubscriptionController(db, unverifiedService, NullLogger<TenantSubscriptionController>.Instance);
 
@@ -384,8 +396,11 @@ public class Phase21ProductionReadinessTests
             data = new { id = "chrg_fake_sub", status = "successful", description = tenantId.ToString() }
         }));
 
-        Assert.IsType<BadRequestObjectResult>(await payCtrl.OmiseWebhook(docWebhook.RootElement));
-        Assert.IsType<BadRequestObjectResult>(await subCtrl.OmiseWebhook(subWebhook.RootElement, CancellationToken.None));
+        // Omise answered that it has no such charge: a final answer, so the event is accepted
+        // (it is not sent again) and nothing changes.
+        Assert.IsType<OkResult>(await payCtrl.OmiseWebhook(docWebhook.RootElement));
+        Assert.IsType<OkObjectResult>(await subCtrl.OmiseWebhook(subWebhook.RootElement, CancellationToken.None));
+        Assert.Empty(db.GatewayChargeRecords);
 
         var docAfter = await db.DocumentHeaders.SingleAsync(d => d.Id == docId);
         Assert.Equal(DocumentStatus.Issued, docAfter.Status);
@@ -415,15 +430,14 @@ public class Phase21ProductionReadinessTests
         });
         await db.SaveChangesAsync();
 
-        var subCtrl = new TenantSubscriptionController(db, new ConfigurablePaymentService(verifyResult: true), NullLogger<TenantSubscriptionController>.Instance);
+        var subCtrl = new TenantSubscriptionController(db, new ConfigurablePaymentService(paid: true), NullLogger<TenantSubscriptionController>.Instance);
         SetUserContext(subCtrl, tenantId);
 
-        // 1) Paid plan via "card" with empty CardToken must fail 400
+        // 1) Paid plan via "card" must fail 400: card payment is switched off
         var emptyCardRes = await subCtrl.Checkout(new CheckoutRequest
         {
             PlanId = proPlanId,
-            PaymentMethod = "card",
-            CardToken = ""
+            PaymentMethod = "card"
         }, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(emptyCardRes);
         Assert.Equal(freePlanId, (await db.Tenants.SingleAsync(t => t.Id == tenantId)).CurrentPlanId);
@@ -444,10 +458,11 @@ public class Phase21ProductionReadinessTests
         using var webhookPayload = JsonDocument.Parse(JsonSerializer.Serialize(new
         {
             key = "charge.complete",
-            data = new { id = "chrg_promptpay_p21", status = "successful", description = $"SUB:{tenantId}:{subId}" }
+            data = new { id = "chrg_promptpay_p21" }
         }));
         Assert.IsType<OkObjectResult>(await subCtrl.OmiseWebhook(webhookPayload.RootElement, CancellationToken.None));
         Assert.Equal(proPlanId, (await db.Tenants.SingleAsync(t => t.Id == tenantId)).CurrentPlanId);
+        Assert.Equal("Active", (await db.TenantSubscriptions.SingleAsync(s => s.Id == subId)).Status);
 
         // 3) Bank Transfer Yearly request -> SaBilling.GetInvoices shows YearlyPrice 9900 -> MarkInvoicePaid switches plan!
         var tenantForBankId = Guid.NewGuid();

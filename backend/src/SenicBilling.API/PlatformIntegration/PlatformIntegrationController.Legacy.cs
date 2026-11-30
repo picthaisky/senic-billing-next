@@ -16,7 +16,9 @@ namespace SenicBilling.API.PlatformIntegration;
 public partial class PlatformIntegrationController
 {
     /// <summary>
-    /// The legacy plan of a tenant with no CurrentPlanId: legacy mode applies no limit to it.
+    /// The legacy plan of a tenant with no CurrentPlanId: legacy mode applies no limit to it. Every
+    /// tenant that the platform created has no plan, so this is not proof that a tenant is older
+    /// than the platform.
     /// Always listed, so that a tenant whose plan is removed later (the foreign key sets null)
     /// still names a code the platform has.
     /// </summary>
@@ -141,14 +143,15 @@ public partial class PlatformIntegrationController
     /// <summary>
     /// The end legacy mode puts on the tenant today. It puts none on a tenant that works: nothing
     /// reads SubscriptionValidUntil to block it (<see cref="EntitlementService.FromLegacy"/>) and
-    /// nothing moves the status when the date passes, so the date of every tenant onboarded
-    /// Active for 30 days that never checked out has simply passed. The platform makes an end date
+    /// nothing moves the status when the date passes, so the date of every tenant that signed up or
+    /// was created in the old console (Active for 30 days) and never checked out has simply passed.
+    /// The platform makes an end date
     /// and a blockAfter of validUntil (the end itself for a trial, the end plus its grace otherwise)
     /// and its clock expires a running subscription whose end has passed, so such a date would cut
     /// the tenant off the moment EnforceEntitlements is switched on. A working tenant's date that is
     /// not after <paramref name="utcNow"/> is therefore null ("no end today"); a later one is kept,
     /// so the platform bills the renewal from it. A blocked (Suspended) tenant keeps its true date:
-    /// its status already stops it. PostgreSQL keeps microseconds: the date is cut the same way so a
+    /// its status already stops it. A tenant created by the platform has no date. PostgreSQL keeps microseconds: the date is cut the same way so a
     /// newly created tenant's first answer equals every later one.
     /// </summary>
     private static DateTime? LegacyValidUntil(Tenant tenant, string legacyStatus, DateTime utcNow)

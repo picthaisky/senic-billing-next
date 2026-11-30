@@ -18,7 +18,8 @@ public sealed record CapabilitiesDto(
     string OwnerLoginScope,
     bool OneTenantPerTaxId,
     bool SupportsAnnouncements,
-    bool SupportsLegacyImport);
+    bool SupportsLegacyImport,
+    bool SupportsOwnerRecovery);
 
 public sealed class TenantOwnerDto
 {
@@ -76,8 +77,9 @@ public sealed class TenantStateDto
     public DateTime CreatedAt { get; set; }
 
     /// <summary>
-    /// The tenant's own subscription from its legacy fields, whether or not an entitlement exists.
-    /// Every Billing tenant has one (a tenant without a plan gets the "no-plan" legacy plan).
+    /// What the tenant's legacy fields hold, whether or not an entitlement exists. Every Billing
+    /// tenant has one. A tenant without a plan, such as one that the platform created, gets the
+    /// "no-plan" legacy plan, so it is not proof that the tenant is older than the platform.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public LegacySubscriptionDto? Legacy { get; set; }

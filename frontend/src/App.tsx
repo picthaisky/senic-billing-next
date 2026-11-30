@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import DashboardLayout from './components/layout/DashboardLayout';
 import LoginPage from './components/auth/LoginPage';
 import { useAuthStore } from './store/useAuthStore';
+import SubscriptionGate from './components/subscription/SubscriptionGate';
 
 const DocumentPrintView = lazy(() => import('./pages/DocumentPrintView'));
 const PaymentCallbackPage = lazy(() => import('./pages/PaymentCallbackPage'));
@@ -71,7 +72,9 @@ function App() {
             path="/"
             element={
               <ProtectedRoute>
-                <DashboardLayout />
+                <SubscriptionGate>
+                  <DashboardLayout />
+                </SubscriptionGate>
               </ProtectedRoute>
             }
           >

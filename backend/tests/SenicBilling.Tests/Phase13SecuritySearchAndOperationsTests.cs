@@ -170,7 +170,12 @@ public class Phase13SecuritySearchAndOperationsTests
         ], "Test"));
 
         Assert.True(platformOwnerAdmin.IsPlatformAdmin());
-        Assert.True(superAdminOnAnyTenant.IsPlatformAdmin());
+        Assert.False(superAdminOnAnyTenant.IsPlatformAdmin()); // reserved roles count only in the owner tenant
+        Assert.True(new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim("tenantId", platformOwnerId.ToString()),
+            new Claim(ClaimTypes.Role, "SuperAdmin")
+        ], "Test")).IsPlatformAdmin());
         Assert.False(regularTenantAdmin.IsPlatformAdmin());
 
         var jwtService = CreateJwtService();
@@ -190,9 +195,9 @@ public class Phase13SecuritySearchAndOperationsTests
     }
 
     [Fact]
-    public async Task Auth_ShouldBlockSuspendedDemoTenant_AndEnforcePlanMaxUsersOnRegister()
+    public async Task Auth_ShouldBlockSuspendedDemoTenant_AndEnforcePlanMaxUsersOnInvite()
     {
-        await using var db = CreateDbContext(nameof(Auth_ShouldBlockSuspendedDemoTenant_AndEnforcePlanMaxUsersOnRegister));
+        await using var db = CreateDbContext(nameof(Auth_ShouldBlockSuspendedDemoTenant_AndEnforcePlanMaxUsersOnInvite));
         var platformId = ClaimsPrincipalExtensions.PlatformOwnerTenantId;
         var tenantId = Guid.NewGuid();
         var limitedPlan = new SubscriptionPlan
@@ -258,11 +263,12 @@ public class Phase13SecuritySearchAndOperationsTests
         var demoForbidden = Assert.IsType<ObjectResult>(demoResult.Result);
         Assert.Equal(StatusCodes.Status403Forbidden, demoForbidden.StatusCode);
 
-        SetUserContext(controller, tenantId, username: "owner1", role: "Admin");
-        var regResult = await controller.Register(
+        var usersController = new TenantUsersController(db);
+        SetUserContext(usersController, tenantId, username: "owner1", role: "Admin");
+        var inviteResult = await usersController.InviteUser(
             new RegisterRequest("second_staff", "secret123", "Second Staff", "s@co.th", "User"),
             CancellationToken.None);
-        Assert.IsType<BadRequestObjectResult>(regResult.Result);
+        Assert.IsType<BadRequestObjectResult>(inviteResult);
     }
 
     [Fact]
@@ -590,6 +596,15 @@ public class Phase13SecuritySearchAndOperationsTests
 
         var saBillingCtrl = new SaBillingController(db);
         SetUserContext(saBillingCtrl, ClaimsPrincipalExtensions.PlatformOwnerTenantId, username: "superadmin", role: "SuperAdmin");
+
+        // Marking a bill as paid never reactivates an inactive tenant: the operator does that first.
+        Assert.IsType<ConflictObjectResult>(await saBillingCtrl.MarkInvoicePaid(subId, CancellationToken.None));
+        Assert.Equal("Pending", (await db.TenantSubscriptions.AsNoTracking().SingleAsync(s => s.Id == subId)).Status);
+        Assert.False((await db.Tenants.AsNoTracking().SingleAsync(t => t.Id == tenantId)).IsActive);
+
+        var saTenantsCtrl = new SaTenantsController(db, CreateJwtService());
+        SetUserContext(saTenantsCtrl, ClaimsPrincipalExtensions.PlatformOwnerTenantId, username: "superadmin", role: "SuperAdmin");
+        Assert.IsType<OkObjectResult>(await saTenantsCtrl.ActivateTenant(tenantId, CancellationToken.None));
 
         var paidRes = Assert.IsType<OkObjectResult>(await saBillingCtrl.MarkInvoicePaid(subId, CancellationToken.None));
         var paidJson = JsonDocument.Parse(JsonSerializer.Serialize(paidRes.Value));

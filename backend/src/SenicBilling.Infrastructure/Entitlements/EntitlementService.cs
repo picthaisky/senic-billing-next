@@ -62,6 +62,34 @@ public sealed class EntitlementService : IEntitlementService
         return FromSnapshot(entitlement, UtcNow);
     }
 
+    public async Task<EntitlementState> GetStateAsync(Guid tenantId, CancellationToken ct = default) =>
+        (await GetStatesAsync([tenantId], ct))[tenantId];
+
+    public async Task<IReadOnlyDictionary<Guid, EntitlementState>> GetStatesAsync(
+        IReadOnlyCollection<Guid> tenantIds, CancellationToken ct = default)
+    {
+        var ids = tenantIds.Distinct().ToList();
+        var legacyIds = ids.Where(UsesLegacyFields).ToList();
+        var snapshotIds = ids.Except(legacyIds).ToList();
+
+        var tenants = legacyIds.Count == 0
+            ? []
+            : await _db.Tenants.AsNoTracking()
+                .Include(t => t.CurrentPlan)
+                .Where(t => legacyIds.Contains(t.Id))
+                .ToDictionaryAsync(t => t.Id, ct);
+        var entitlements = snapshotIds.Count == 0
+            ? []
+            : await _db.TenantEntitlements.AsNoTracking()
+                .Where(e => snapshotIds.Contains(e.TenantId))
+                .ToDictionaryAsync(e => e.TenantId, ct);
+        var now = UtcNow;
+
+        return ids.ToDictionary(id => id, id => UsesLegacyFields(id)
+            ? StateFromLegacy(tenants.GetValueOrDefault(id))
+            : StateFromSnapshot(entitlements.GetValueOrDefault(id), now));
+    }
+
     public async Task<IReadOnlyDictionary<Guid, TenantAccess>> GetAccessForAllTenantsAsync(CancellationToken ct = default)
     {
         var tenants = await _db.Tenants
@@ -120,14 +148,24 @@ public sealed class EntitlementService : IEntitlementService
     public Task<int> CountActiveUsersAsync(Guid tenantId, CancellationToken ct = default) =>
         _db.AppUsers.CountAsync(u => u.TenantId == tenantId && u.IsActive, ct);
 
-    public Task<int> CountDocumentsThisMonthAsync(Guid tenantId, CancellationToken ct = default)
+    public Task<int> CountDocumentsThisMonthAsync(Guid tenantId, CancellationToken ct = default) =>
+        DocumentsThisMonth().CountAsync(d => d.TenantId == tenantId, ct);
+
+    public async Task<IReadOnlyDictionary<Guid, int>> CountDocumentsThisMonthAsync(
+        IReadOnlyCollection<Guid> tenantIds, CancellationToken ct = default) =>
+        await DocumentsThisMonth()
+            .Where(d => tenantIds.Contains(d.TenantId))
+            .GroupBy(d => d.TenantId)
+            .Select(g => new { TenantId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(g => g.TenantId, g => g.Count, ct);
+
+    private IQueryable<DocumentHeader> DocumentsThisMonth()
     {
         var now = UtcNow;
-        return _db.DocumentHeaders.CountAsync(
-            d => d.TenantId == tenantId &&
-                 d.Status != DocumentStatus.Cancelled &&
+        return _db.DocumentHeaders.Where(
+            d => d.Status != DocumentStatus.Cancelled &&
                  d.CreatedAt.Year == now.Year &&
-                 d.CreatedAt.Month == now.Month, ct);
+                 d.CreatedAt.Month == now.Month);
     }
 
     /// <summary>
@@ -220,6 +258,32 @@ public sealed class EntitlementService : IEntitlementService
             Limit(limits, LimitMaxUsers),
             Limit(limits, LimitMaxDocumentsPerMonth),
             ParseFeatures(entitlement.FeaturesJson));
+    }
+
+    /// <summary>The same decision as <see cref="FromSnapshot"/>, with the reason and the dates.</summary>
+    public static EntitlementState StateFromSnapshot(TenantEntitlement? entitlement, DateTime utcNow)
+    {
+        var access = FromSnapshot(entitlement, utcNow);
+        return new EntitlementState(
+            access,
+            entitlement?.Status,
+            access.MayWork ? null
+                : entitlement is null ? EntitlementState.ReasonMissing
+                : WorkingStatuses.Contains(entitlement.Status) ? EntitlementState.ReasonEnded
+                : EntitlementState.ReasonStatus,
+            entitlement?.ValidUntil,
+            entitlement?.BlockAfter);
+    }
+
+    private static EntitlementState StateFromLegacy(Tenant? tenant)
+    {
+        var access = FromLegacy(tenant);
+        return new EntitlementState(
+            access,
+            tenant is null ? null : LegacyStatus(tenant),
+            access.MayWork ? null : EntitlementState.ReasonStatus,
+            tenant?.SubscriptionValidUntil,
+            BlockAfter: null);
     }
 
     public static bool IsKnownStatus(string? status) =>
