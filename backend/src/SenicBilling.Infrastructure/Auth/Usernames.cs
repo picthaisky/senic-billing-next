@@ -6,7 +6,7 @@ namespace SenicBilling.Infrastructure.Auth;
 /// <summary>
 /// The one rule for user names. People sign in with a user name alone, so a name may be used only
 /// once in the whole product: in every tenant, also by an inactive user, whatever its letter case
-/// and the spaces around it. Every path that adds a user calls <see cref="TryReserveAsync"/>.
+/// and the spaces around it. Every path that adds or renames a user calls <see cref="TryReserveAsync"/>.
 /// Accounts that already share a name keep it. Sign-in and password reset handle them safely.
 /// </summary>
 public static class Usernames
@@ -36,7 +36,9 @@ public static class Usernames
     /// saved its user or given up. So the caller must add the user in the same transaction.
     /// </summary>
     /// <returns>False when the name is already used.</returns>
-    public static async Task<bool> TryReserveAsync(SenicBillingDbContext db, string username, CancellationToken ct)
+    /// <param name="exceptUserId">The user who is being renamed, whose own row does not count.</param>
+    public static async Task<bool> TryReserveAsync(
+        SenicBillingDbContext db, string username, CancellationToken ct, Guid? exceptUserId = null)
     {
         if (db.Database.IsRelational() && db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("A user name is reserved inside the transaction that adds the user.");
@@ -49,7 +51,7 @@ public static class Usernames
         }
 
         // A statement of its own after the lock, so it sees what an earlier request has saved.
-        return !await IsUsedAsync(db, normalized, exceptUserId: null, ct);
+        return !await IsUsedAsync(db, normalized, exceptUserId, ct);
     }
 
     /// <summary>Whether a user other than the given one, active or not and in any tenant, has this name.</summary>

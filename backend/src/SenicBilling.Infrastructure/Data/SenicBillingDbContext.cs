@@ -57,8 +57,8 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
     }
 
     /// <summary>
-    /// Gives a user a new <see cref="AppUser.SecurityStamp"/> when the password, role or active flag
-    /// changes. It is here so that no path can forget it. The stamp is random, not a counter, so two
+    /// Gives a user a new <see cref="AppUser.SecurityStamp"/> when the user name, password, role or
+    /// active flag changes. It is here so that no path can forget it. The stamp is random, not a counter, so two
     /// changes at the same time can never end with a stamp that some token already has.
     /// </summary>
     private void EndSessionsOfChangedUsers()
@@ -67,6 +67,7 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
         {
             if (HasChanged(entry.Property(u => u.Role)) ||
                 HasChanged(entry.Property(u => u.IsActive)) ||
+                HasChanged(entry.Property(u => u.Username)) ||
                 (HasChanged(entry.Property(u => u.PasswordHash)) && !entry.Entity.KeepSessionsForHashUpgrade))
             {
                 entry.Property(u => u.SecurityStamp).CurrentValue = Guid.NewGuid();

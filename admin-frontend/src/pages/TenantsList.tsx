@@ -25,6 +25,7 @@ interface PlanOption {
   id: string;
   name: string;
   monthlyPrice?: number;
+  isActive?: boolean;
 }
 
 function formatQuotaLabel(used: number, max: number, unlimitedLabel: string): string {
@@ -448,7 +449,8 @@ export default function TenantsList() {
                     className="w-full px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
                   >
                     <option value="">{t.tenants.selectPlanLabel}</option>
-                    {plans.map((p) => (
+                    {/* A new organization needs an active plan. An inactive one is given afterwards with Assign Plan. */}
+                    {plans.filter((p) => p.isActive !== false).map((p) => (
                       <option key={p.id} value={p.id}>{p.name}</option>
                     ))}
                   </select>

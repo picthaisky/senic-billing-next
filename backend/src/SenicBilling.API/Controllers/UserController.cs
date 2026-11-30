@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using SenicBilling.API.Extensions;
+using SenicBilling.API.Security;
 using SenicBilling.Application.DTOs;
 using SenicBilling.Infrastructure.Auth;
 using SenicBilling.Infrastructure.Data;
@@ -45,6 +46,10 @@ public class UserController(SenicBillingDbContext dbContext) : ControllerBase
         {
             return NotFound(new ApiResponse<UserProfileDto>(false, "ไม่พบข้อมูลผู้ใช้งาน", null));
         }
+
+        // A password reset link goes to this address.
+        if (SupportSessions.IsAnotherEmail(user.Email, request.Email) && !PlatformRoles.MayChangeAccess(User))
+            return SupportSessions.CannotChangeAccess();
 
         user.DisplayName = request.DisplayName;
         user.Email = request.Email;
@@ -91,6 +96,10 @@ public class UserController(SenicBillingDbContext dbContext) : ControllerBase
         var newToken = tokens is null || PlatformRoles.IsImpersonation(User)
             ? null
             : tokens.GenerateToken(user, User.FindFirst("tenantName")?.Value ?? string.Empty);
+
+        // The new password ended the browser's place in the sign-in limits as well. It gets it back.
+        if (newToken is not null && HttpContext?.RequestServices?.GetService<KnownBrowser>() is { } browsers)
+            await browsers.RememberAsync(HttpContext, dbContext, user, ct);
 
         return Ok(new ApiResponse<string>(true, "เปลี่ยนรหัสผ่านสำเร็จ", newToken));
     }

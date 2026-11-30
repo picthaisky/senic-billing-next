@@ -42,11 +42,17 @@ test('While the platform manages tenants, the console offers none of the changes
 test('nginx refuses /internal/ before the /api/ proxy in both frontends', () => {
   for (const app of ['admin-frontend', 'frontend']) {
     const nginx = fs.readFileSync(path.resolve(adminRoot, '..', app, 'nginx.conf'), 'utf8');
-    const internal = nginx.search(/location \/internal\/ \{\s*return 404;\s*\}/);
+    // Any letter case: the backend ignores case in paths.
+    const internal = nginx.search(/location ~\* \^\/internal\(\/\|\$\) \{\s*return 404;\s*\}/);
     const api = nginx.indexOf('location /api/');
     assert.ok(internal >= 0, `${app}: /internal/ block missing`);
     assert.ok(api > internal, `${app}: /internal/ must come before /api/`);
-    assert.doesNotMatch(nginx, /proxy_pass http:\/\/backend:8081/);
+    assert.doesNotMatch(nginx, /8081/);
+    // The backend's name is looked up again while nginx runs, so a new address is followed.
+    assert.match(nginx, /resolver 127\.0\.0\.11 valid=\d+s/);
+    assert.match(nginx, /set \$backend http:\/\/backend:8080;/);
+    assert.equal(nginx.match(/proxy_pass \$backend;/g)?.length, 2, `${app}: both proxies use the looked-up name`);
+    assert.doesNotMatch(nginx, /proxy_pass http/);
   }
 });
 
@@ -154,6 +160,18 @@ test('Phase 21 TenantsList supports Super Admin Create Tenant modal and bilingua
   const localeCtxSource = fs.readFileSync(path.join(adminSrc, 'i18n', 'AdminLocaleContext.tsx'), 'utf8');
   assert.match(localeCtxSource, /createModalTitle/);
   assert.match(localeCtxSource, /adminUsernameLabel/);
+});
+
+test('The create-organization form offers active plans only, and Assign Plan still offers all', () => {
+  const tenants = fs.readFileSync(path.join(adminSrc, 'pages', 'TenantsList.tsx'), 'utf8');
+  const createForm = tenants.indexOf('value={createForm.planId}');
+  assert.ok(createForm > 0);
+  assert.match(tenants.slice(createForm, createForm + 900), /plans\.filter\(\(p\) => p\.isActive !== false\)\.map\(/);
+  assert.equal(tenants.split('plans.filter(').length - 1, 1);
+  assert.match(tenants.slice(0, createForm), /\{plans\.map\(\(p\) => \(/);
+
+  const locale = fs.readFileSync(path.join(adminSrc, 'i18n', 'AdminLocaleContext.tsx'), 'utf8');
+  assert.match(locale, /user management page \(section 4 of the access release guide\)/);
 });
 
 test('Senic Platform Admin custom favicon suite is present and wired in index.html', () => {

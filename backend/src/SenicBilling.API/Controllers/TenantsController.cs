@@ -8,9 +8,11 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using SenicBilling.API.Extensions;
+using SenicBilling.API.Security;
 using SenicBilling.Application.DTOs;
 using SenicBilling.Application.Interfaces;
 using SenicBilling.Domain.Entities;
+using SenicBilling.Infrastructure.Auth;
 using SenicBilling.Infrastructure.Data;
 
 namespace SenicBilling.API.Controllers;
@@ -69,6 +71,10 @@ public class TenantsController : ControllerBase
         var tenantId = GetTenantId();
         var tenant = await dbContext.Tenants.FirstOrDefaultAsync(t => t.Id == tenantId, ct);
         if (tenant == null) return NotFound(new ApiResponse<TenantProfileDto>(false, "ไม่พบข้อมูลองค์กร", null));
+
+        // A user without an email address gets the password reset link at this address.
+        if (SupportSessions.IsAnotherEmail(tenant.Email, req.Email) && !PlatformRoles.MayChangeAccess(User))
+            return SupportSessions.CannotChangeAccess();
 
         var oldValues = JsonSerializer.Serialize(new
         {

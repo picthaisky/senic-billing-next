@@ -1,19 +1,96 @@
 version: '3.8'
 
+# Production stack for Senic Billing Next, deployed by Portainer.
+# Operator guide for this file: docs/operations-release-notes.md
+#
+# Values written as ${NAME} come from the stack's environment variables in Portainer (the
+# names and their meaning are in stack.env.example). ${NAME:?message} means the stack refuses
+# to deploy until that variable is set to a non-empty value.
+#
+# Published to the host: the two web applications, and the backend on the loopback address
+# only. PostgreSQL and MinIO are not published; docker-compose.admin.yml adds loopback-only
+# ports for administration when they are needed.
+#
+# Before the first deploy, create the network the Senic stacks share (once per host):
+#   docker network create --subnet 172.30.0.0/24 senic-internal
+
+# Limits for every container's own log (what `docker logs` shows). Without them Docker keeps
+# json-file logs without any limit, and a container that keeps restarting can fill the disk.
+# LOG_DRIVER: json-file or local. If the server sends its logs elsewhere, these options do
+# not fit its driver: read docs/operations-release-notes.md first.
+x-logging: &logging
+  driver: ${LOG_DRIVER:-json-file}
+  options:
+    max-size: ${LOG_MAX_SIZE:-10m}
+    max-file: ${LOG_MAX_FILE:-5}
+
+# Shared by the two database backup services. "$$" is a literal "$" for the shell.
+# A dump is written under a temporary name, checked, and only then given its final name, so
+# a file called *.dump is always a complete, readable backup.
+x-backup: &backup
+  image: postgres:16-alpine
+  logging: *logging
+  depends_on:
+    database:
+      condition: service_healthy
+  volumes:
+    - senic-db-backups:/backups
+  networks:
+    - senic-network
+  entrypoint: ["/bin/sh", "-c"]
+  command:
+    - |
+      set -eu
+      dump() {
+        name="$$1-$$(date -u +%Y%m%dT%H%M%SZ)$$2"
+        pg_dump -Fc -f "/backups/$$name.partial" \
+          && pg_restore --list "/backups/$$name.partial" > /dev/null \
+          && mv "/backups/$$name.partial" "/backups/$$name.dump" \
+          && echo "backup written: $$name.dump"
+      }
+      if [ "$$BACKUP_MODE" = "before-deploy" ]; then
+        rm -f /backups/predeploy-*.partial
+        dump predeploy "-$$(printf %s "$$DEPLOY_TAG" | tr -c 'A-Za-z0-9._-' '_')"
+        ls -1t /backups/predeploy-*.dump | tail -n +$$((BACKUP_KEEP_PREDEPLOY + 1)) | xargs -r rm -f
+        exit 0
+      fi
+      while true; do
+        recent="$$(find /backups -name 'scheduled-*.dump' -mmin -$$((BACKUP_INTERVAL_HOURS * 60 - 10)) | head -n 1)"
+        if [ -z "$$recent" ]; then
+          if dump scheduled ""; then
+            find /backups -name 'scheduled-*.dump' -mtime +$$BACKUP_KEEP_DAYS -delete
+          else
+            echo "backup FAILED; trying again in 5 minutes" >&2
+            rm -f /backups/scheduled-*.partial
+          fi
+        fi
+        sleep 300
+      done
+
+x-backup-environment: &backup-environment
+  PGHOST: database
+  PGPORT: "5432"
+  PGUSER: ${DB_USER:-postgres}
+  PGDATABASE: ${DB_NAME:-senic_billing}
+  PGPASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the stack environment variables (docs/operations-release-notes.md)}
+
 services:
   database:
     image: postgres:16-alpine
     container_name: senic-db
+    logging: *logging
     environment:
       POSTGRES_USER: ${DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      # Used only when the data volume is created. Changing it later does NOT change the
+      # password of an existing database: follow docs/operations-release-notes.md, section 4.
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the stack environment variables (docs/operations-release-notes.md)}
       POSTGRES_DB: ${DB_NAME:-senic_billing}
-    ports:
-      - "${DB_PORT:-5432}:5432"
+    # Not published to the host. Administration: `docker exec -it senic-db psql ...`, or
+    # docker-compose.admin.yml for a loopback-only port.
     volumes:
       - senic-pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-senic_billing}"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -22,12 +99,135 @@ services:
     networks:
       - senic-network
 
-  backend:
-    image: ghcr.io/${GITHUB_REPOSITORY}-backend:latest
-    container_name: senic-backend
+  # Runs once on every deployment, before the backend starts and migrates the database. If the
+  # dump fails, the backend of the new version is not started: no backup, no migration.
+  backup-before-deploy:
+    <<: *backup
+    container_name: senic-backup-before-deploy
+    restart: "no"
     environment:
-      ConnectionStrings__DefaultConnection: "Host=database;Port=${DB_PORT:-5432};Database=${DB_NAME:-senic_billing};Username=${DB_USER:-postgres};Password=${DB_PASSWORD:-postgres}"
-      JwtSettings__SecretKey: ${JWT_SECRET}
+      <<: *backup-environment
+      BACKUP_MODE: before-deploy
+      # Part of the file name. A new tag also makes this container run again.
+      DEPLOY_TAG: ${IMAGE_TAG:-latest}
+      BACKUP_KEEP_PREDEPLOY: ${BACKUP_KEEP_PREDEPLOY:-5}
+
+  # Dumps the database every BACKUP_INTERVAL_HOURS and deletes dumps older than BACKUP_KEEP_DAYS.
+  # The dumps are on this server; `backup-offsite` below copies them elsewhere once a
+  # destination is set. Restore and on-demand backups: docs/operations-release-notes.md.
+  backup:
+    <<: *backup
+    container_name: senic-backup
+    restart: unless-stopped
+    environment:
+      <<: *backup-environment
+      BACKUP_MODE: scheduled
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    healthcheck:
+      # Unhealthy when the newest scheduled dump is more than two hours overdue.
+      test: ["CMD-SHELL", "find /backups -name 'scheduled-*.dump' -mmin -$$(( ${BACKUP_INTERVAL_HOURS:-24} * 60 + 120 )) | grep -q ."]
+      interval: 5m
+      timeout: 10s
+      retries: 1
+      start_period: 2m
+
+  # Copies the finished dumps, the files in App_Data and every stored object (read from MinIO
+  # through its API, never from its data folder) to S3-compatible storage outside this
+  # server. Does nothing until BACKUP_S3_BUCKET is set. A copy that fails is tried again five
+  # minutes later; files already copied are not sent again. Nothing is deleted at the
+  # destination except database dumps older than BACKUP_OFFSITE_KEEP_DAYS.
+  backup-offsite:
+    image: rclone/rclone:1.76
+    container_name: senic-backup-offsite
+    restart: unless-stopped
+    logging: *logging
+    volumes:
+      # Read-only: this service can never damage the local copies.
+      - senic-db-backups:/backups:ro
+      - senic-app-data:/app-data:ro
+    networks:
+      - senic-network
+    environment:
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      # Folder inside the bucket. Use a different one per installation sharing a bucket.
+      BACKUP_S3_PREFIX: ${BACKUP_S3_PREFIX:-senic-billing}
+      # 0 keeps every dump for ever (or leave deletion to a lifecycle rule of the bucket).
+      BACKUP_OFFSITE_KEEP_DAYS: ${BACKUP_OFFSITE_KEEP_DAYS:-90}
+      # rclone reads its remote named "offsite" (the destination) from these.
+      RCLONE_CONFIG_OFFSITE_TYPE: s3
+      RCLONE_CONFIG_OFFSITE_PROVIDER: ${BACKUP_S3_PROVIDER:-Other}
+      RCLONE_CONFIG_OFFSITE_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      RCLONE_CONFIG_OFFSITE_REGION: ${BACKUP_S3_REGION:-}
+      RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:-}
+      RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:-}
+      # The bucket must exist already; the access key needs no permission to create buckets.
+      RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET: "true"
+      # ... and its remote named "storage" (this stack's MinIO) from these.
+      RCLONE_CONFIG_STORAGE_TYPE: s3
+      RCLONE_CONFIG_STORAGE_PROVIDER: Minio
+      RCLONE_CONFIG_STORAGE_ENDPOINT: http://minio:9000
+      RCLONE_CONFIG_STORAGE_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in the stack environment variables (docs/operations-release-notes.md)}
+      RCLONE_CONFIG_STORAGE_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in the stack environment variables (docs/operations-release-notes.md)}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        if [ -z "$$BACKUP_S3_BUCKET" ]; then
+          echo "off-site copy is OFF: set BACKUP_S3_BUCKET (docs/operations-release-notes.md). Backups exist on this server only, and stored files have no copy."
+          while true; do sleep 3600; done
+        fi
+        dest="offsite:$$BACKUP_S3_BUCKET/$$BACKUP_S3_PREFIX"
+        echo "copying backups to $$dest"
+        while true; do
+          ok=1
+          # Only *.dump: a dump still being written has another name.
+          rclone copy /backups "$$dest/database" --include '*.dump' --stats-one-line -v \
+            || { ok=0; echo "could not copy the database dumps off-site" >&2; }
+          rclone copy /app-data "$$dest/app-data" --stats-one-line -v \
+            || { ok=0; echo "could not copy App_Data off-site" >&2; }
+          # Every bucket, each as a folder of its own.
+          rclone copy storage: "$$dest/objects" --stats-one-line -v \
+            || { ok=0; echo "could not copy the stored objects off-site" >&2; }
+          if [ "$$ok" = 1 ]; then
+            touch /tmp/last-success
+            if [ "$$BACKUP_OFFSITE_KEEP_DAYS" -gt 0 ]; then
+              rclone delete "$$dest/database" --include '*.dump' --min-age "$$BACKUP_OFFSITE_KEEP_DAYS"d \
+                || echo "could not delete old off-site dumps" >&2
+            fi
+          else
+            echo "off-site copy FAILED; trying again in 5 minutes" >&2
+          fi
+          sleep 300
+        done
+    healthcheck:
+      # Healthy while off, and while the last complete copy is less than 30 minutes old.
+      test: ["CMD-SHELL", "[ -z \"$$BACKUP_S3_BUCKET\" ] || find /tmp/last-success -mmin -30 | grep -q ."]
+      interval: 5m
+      timeout: 10s
+      retries: 1
+      start_period: 2m
+
+  backend:
+    # One tag for all three images of a release: sha-<commit>, or latest.
+    image: ghcr.io/${GITHUB_REPOSITORY:?Set GITHUB_REPOSITORY (owner/repository, lowercase) in the stack environment variables}-backend:${IMAGE_TAG:-latest}
+    container_name: senic-backend
+    logging: *logging
+    environment:
+      # The connection is put together by the application from these parts, so the password
+      # may contain any character. Inside Docker the database always listens on 5432.
+      Database__Host: database
+      Database__Port: "5432"
+      Database__Name: ${DB_NAME:-senic_billing}
+      Database__Username: ${DB_USER:-postgres}
+      Database__Password: ${DB_PASSWORD:?Set DB_PASSWORD in the stack environment variables (docs/operations-release-notes.md)}
+      # Read only by images from before the operations release, so that IMAGE_TAG can still be
+      # set back to one of them. This release and later ones ignore it and use the parts above.
+      # An older image cannot connect if the password contains ";".
+      ConnectionStrings__DefaultConnection: "Host=database;Port=5432;Database=${DB_NAME:-senic_billing};Username=${DB_USER:-postgres};Password=${DB_PASSWORD:?Set DB_PASSWORD in the stack environment variables (docs/operations-release-notes.md)}"
+      # Signing key for sign-ins: private, random, at least 32 characters. Changing it signs
+      # everyone out.
+      JwtSettings__SecretKey: ${JWT_SECRET:?Set JWT_SECRET (32+ random characters) in the stack environment variables (docs/operations-release-notes.md)}
       JwtSettings__Issuer: ${JWT_ISSUER:-SenicBillingNext}
       JwtSettings__Audience: ${JWT_AUDIENCE:-SenicBillingNextClient}
       JwtSettings__ExpiryMinutes: ${JWT_EXPIRY:-480}
@@ -49,8 +249,8 @@ services:
       SmtpSettings__FromName: ${SMTP_FROM_NAME:-Senic Billing}
       SmtpSettings__FromEmail: ${SMTP_FROM_EMAIL}
       Minio__Endpoint: minio:9000
-      Minio__AccessKey: ${MINIO_ROOT_USER:-admin}
-      Minio__SecretKey: ${MINIO_ROOT_PASSWORD:-password123}
+      Minio__AccessKey: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in the stack environment variables (docs/operations-release-notes.md)}
+      Minio__SecretKey: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in the stack environment variables (docs/operations-release-notes.md)}
       Minio__BucketName: ${MINIO_BUCKET_NAME:-senic-billing}
       App__FrontendBaseUrl: ${APP_FRONTEND_BASE_URL:-http://localhost:8810}
       App__AdminBaseUrl: ${APP_ADMIN_BASE_URL:-http://localhost:8811}
@@ -69,7 +269,11 @@ services:
     volumes:
       - senic-app-data:/app/App_Data
     ports:
-      - "${BACKEND_PORT:-8080}:8080"
+      # On the loopback address only: the two web applications below already proxy /api/ and
+      # /hubs/ to the backend inside Docker. BACKEND_BIND exists for a reverse proxy that
+      # reaches this port from another machine or another Docker network. Check what the live
+      # proxy connects to BEFORE deploying: docs/operations-release-notes.md, section 3.
+      - "${BACKEND_BIND:-127.0.0.1}:${BACKEND_PORT:-8080}:8080"
     # The internal port (8081) is deliberately NOT published: only containers on the
     # senic-internal network can reach it, and the API itself checks address and key.
     expose:
@@ -79,6 +283,10 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+      backup-before-deploy:
+        condition: service_completed_successfully
+      minio-create-bucket:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
       interval: 15s
@@ -93,10 +301,11 @@ services:
           - senic-billing-api
 
   frontend:
-    image: ghcr.io/${GITHUB_REPOSITORY}-frontend:latest
+    image: ghcr.io/${GITHUB_REPOSITORY}-frontend:${IMAGE_TAG:-latest}
     container_name: senic-frontend
+    logging: *logging
     ports:
-      - "${FRONTEND_PORT:-8810}:80"
+      - "${FRONTEND_BIND:-0.0.0.0}:${FRONTEND_PORT:-8810}:80"
     depends_on:
       backend:
         condition: service_healthy
@@ -105,10 +314,11 @@ services:
       - senic-network
 
   admin-frontend:
-    image: ghcr.io/${GITHUB_REPOSITORY}-admin-frontend:latest
+    image: ghcr.io/${GITHUB_REPOSITORY}-admin-frontend:${IMAGE_TAG:-latest}
     container_name: senic-admin-frontend
+    logging: *logging
     ports:
-      - "${ADMIN_FRONTEND_PORT:-8811}:80"
+      - "${ADMIN_FRONTEND_BIND:-0.0.0.0}:${ADMIN_FRONTEND_PORT:-8811}:80"
     depends_on:
       backend:
         condition: service_healthy
@@ -121,13 +331,15 @@ services:
     # pgsty/minio is a community-maintained build of the same server, a drop-in replacement.
     image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
     container_name: senic-minio
+    logging: *logging
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-password123}
+      # Read at every start: MinIO, the setup job, the backend and the off-site copy always
+      # get the same pair, so changing both variables and redeploying changes them together.
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in the stack environment variables (docs/operations-release-notes.md)}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD (8+ characters) in the stack environment variables (docs/operations-release-notes.md)}
     command: server /data --console-address ":9001"
-    ports:
-      - "9080:9000"
-      - "9081:9001"
+    # Not published to the host: only the backend talks to MinIO. docker-compose.admin.yml
+    # adds loopback-only ports for the API and the console.
     volumes:
       - senic-minio-data:/data
     healthcheck:
@@ -140,28 +352,74 @@ services:
     networks:
       - senic-network
 
+  # Runs once on every deployment: creates the buckets and makes every bucket private. Files
+  # are read and written by the backend with its own credentials; nothing needs anonymous
+  # access. If a bucket cannot be made private the job ends with an error and the backend of
+  # the new version is not started.
   minio-create-bucket:
     image: pgsty/mc:RELEASE.2026-10-26T00-00-00Z
     container_name: senic-minio-setup
+    logging: *logging
     depends_on:
-      - minio
+      minio:
+        condition: service_healthy
     restart: "no"
-    # Waits for MinIO to accept connections, then creates the bucket.
-    # (`mc config host` / `mc policy` were removed from newer mc; `alias set` / `anonymous set` replace them.)
-    entrypoint: >
-      /bin/sh -c "
-      until mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER:-admin} ${MINIO_ROOT_PASSWORD:-password123}; do echo 'waiting for minio...'; sleep 2; done;
-      mc mb --ignore-existing myminio/${MINIO_BUCKET_NAME:-senic-billing};
-      mc anonymous set download myminio/${MINIO_BUCKET_NAME:-senic-billing};
-      exit 0;
-      "
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in the stack environment variables (docs/operations-release-notes.md)}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in the stack environment variables (docs/operations-release-notes.md)}
+      # The attachments bucket and the logo bucket of the application.
+      SETUP_BUCKETS: ${MINIO_BUCKET_NAME:-senic-billing} senic-billing-logos
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        fail() { echo "storage setup FAILED: $$1" >&2; exit 1; }
+        tries=0
+        until mc alias set store http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" > /dev/null 2>&1; do
+          tries=$$((tries + 1))
+          [ "$$tries" -lt 60 ] || fail "MinIO did not accept the credentials within two minutes"
+          sleep 2
+        done
+        mc alias set anonymous http://minio:9000 "" "" > /dev/null
+        for name in $$SETUP_BUCKETS; do
+          mc mb --ignore-existing "store/$$name" > /dev/null || fail "could not create bucket $$name"
+        done
+        mc ls store > /tmp/buckets || fail "could not list the buckets"
+        while read -r line; do
+          name="$${line##* }"
+          name="$${name%/}"
+          [ -n "$$name" ] || continue
+          mc anonymous set none "store/$$name" > /dev/null || fail "could not make bucket $$name private"
+          # Rules saved for single folders or files are not removed by the line above. If
+          # anything is still allowed, the bucket's whole rule set is replaced by an empty one.
+          rules="$$(mc anonymous get-json "store/$$name")" || fail "could not read the rules of bucket $$name"
+          case "$$rules" in
+            *Allow*)
+              printf '%s' '{"Version":"2012-10-17","Statement":[]}' > /tmp/empty.json
+              mc anonymous set-json /tmp/empty.json "store/$$name" > /dev/null || fail "could not remove the public rules of bucket $$name"
+              rules="$$(mc anonymous get-json "store/$$name")" || fail "could not read the rules of bucket $$name"
+              ;;
+          esac
+          case "$$rules" in
+            *Allow*) fail "bucket $$name still has a public rule" ;;
+          esac
+          if mc ls "anonymous/$$name" > /dev/null 2>&1; then
+            fail "bucket $$name can still be listed without signing in"
+          fi
+          echo "bucket $$name: private"
+        done < /tmp/buckets
+        echo "storage setup finished"
     networks:
       - senic-network
 
 volumes:
   senic-pgdata:
   senic-minio-data:
+  # Company logos and other files the backend keeps on disk. Copied off the server by
+  # backup-offsite; not in the database dumps.
   senic-app-data:
+  # The database dumps of `backup` and `backup-before-deploy`.
+  senic-db-backups:
 
 networks:
   senic-network:

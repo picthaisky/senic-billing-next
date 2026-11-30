@@ -370,12 +370,21 @@ public class BankReconciliationController(
         if (tx.WithdrawalAmount <= 0)
             return new MatchResult(null, BadRequest(Problem("รายการเงินออกเท่านั้นที่สามารถจับคู่กับใบสำคัญจ่ายได้")));
 
+        // Locked after the bank transaction, and read under the lock: two requests then cannot
+        // both use the same expense.
+        if (dbContext.Database.IsNpgsql())
+            await dbContext.Database.ExecuteSqlAsync(
+                $"""SELECT 1 FROM "ExpenseRecords" WHERE "Id" = {expenseId} FOR NO KEY UPDATE""", ct);
+
         var expense = await dbContext.ExpenseRecords
             .FirstOrDefaultAsync(e => e.Id == expenseId && e.TenantId == tenantId, ct);
         if (expense is null)
             return new MatchResult(null, NotFound(Problem("ไม่พบใบสำคัญจ่ายที่เลือก")));
         if (expense.Status == ExpenseStatus.Cancelled)
             return new MatchResult(null, BadRequest(Problem("ไม่สามารถจับคู่ใบสำคัญจ่ายที่ยกเลิกแล้ว")));
+        // The automatic choice was made before the lock: it must still be right.
+        if (automatic && (expense.Status != ExpenseStatus.Approved || !IsExactExpenseMatch(tx, expense)))
+            return new MatchResult(null, BadRequest(Problem("ใบสำคัญจ่ายนี้ไม่สามารถจับคู่อัตโนมัติได้")));
 
         ApplyExpenseMatch(tx, expense, username);
         await dbContext.SaveChangesAsync(ct);

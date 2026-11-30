@@ -120,6 +120,10 @@ public class AccessReleaseAccountTests(PostgresServer server)
         var refused = await app.RequestAsync(null, HttpMethod.Post, "/api/auth/signup-tenant", Signup("late.founder"));
         Assert.Equal((HttpStatusCode.ServiceUnavailable, "signup_unavailable"), (refused.StatusCode, await TestApp.CodeAsync(refused)));
         Assert.Equal(tenants, await db.Tenants.CountAsync());
+
+        // The login page is told, so it does not offer a form that cannot work.
+        config = (await TestApp.JsonAsync(await app.RequestAsync(null, HttpMethod.Get, "/api/auth/config"))).GetProperty("data");
+        Assert.False(config.GetProperty("signupEnabled").GetBoolean());
     }
 
     [Fact]
@@ -442,7 +446,7 @@ public class AccessReleaseAccountTests(PostgresServer server)
         Assert.NotNull(folder);
         var guide = File.ReadAllText(Path.Combine(folder.FullName, "docs", "access-release-notes.md")).Replace("\r\n", "\n");
         var queries = Regex.Matches(guide, "```sql\n(.*?)```", RegexOptions.Singleline).Select(m => m.Groups[1].Value).ToList();
-        Assert.Equal(2, queries.Count);
+        Assert.Equal(3, queries.Count);
         return queries;
     }
 
@@ -584,8 +588,9 @@ public class AccessReleaseAccountTests(PostgresServer server)
         await AddUserAsync(database, "Shared", "second-password"); // the same name to the limits
         await using var app = new TestApp(database, TestApp.NewKey());
 
-        // Someone with one of the accounts must not get more guesses at the other one.
-        for (var i = 0; i < 2; i++)
+        // Someone with one of the accounts must not get more guesses at the other one: signing in
+        // between the guesses takes none of them back.
+        for (var i = 0; i < 4; i++)
         {
             Assert.Equal(HttpStatusCode.Unauthorized, (await app.LoginAsync("shared", "guess")).StatusCode);
             var own = await app.LoginAsync("Shared", "second-password");

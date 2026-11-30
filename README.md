@@ -104,8 +104,10 @@ senic-billing-next/
 │   ├── nginx.conf                        # Reverse proxy rules
 │   └── Dockerfile                        # Node + Nginx Multi-stage build
 ├── .github/workflows/ci-cd.yml           # GitHub Actions Pipeline
+├── ops/                                  # Checks of the stack file, and the deploy step of CI
 ├── docker-compose.yml                    # Portainer Stack Deployment
-└── stack.env                             # Environment Variables Template
+├── docker-compose.admin.yml              # Optional: loopback-only ports for administration
+└── stack.env.example                     # Environment Variables Template (names and placeholders only)
 ```
 
 ---
@@ -116,10 +118,47 @@ senic-billing-next/
 1. **Node.js** v22+
 2. **.NET 10 SDK**
 3. **PostgreSQL** v16+ (หรือรันผ่าน Docker)
+4. **MinIO** (หรือ S3-compatible storage อื่น) สำหรับไฟล์แนบและโลโก้ (รันผ่าน Docker ได้)
+
+### 0. ฐานข้อมูลและที่เก็บไฟล์สำหรับเครื่องนักพัฒนา
+
+Backend ไม่มีรหัสผ่านฐานข้อมูลหรือ Storage credentials ฝังอยู่ในโค้ดอีกต่อไป และ `docker-compose.yml`
+เป็น Stack สำหรับ Production (ไม่เปิดพอร์ตของ PostgreSQL / MinIO ออกมา) ดังนั้นสำหรับการพัฒนาให้รัน
+สองบริการนี้เอง โดย **ตั้งค่าของคุณเอง** (อย่าใช้ค่าจริงของ Production) แล้วส่งให้ Backend ผ่าน
+Environment Variables:
+
+```bash
+# ตั้งค่าของคุณเองในเทอร์มินัลนี้ (ตัวอย่างสำหรับ bash; PowerShell ใช้ $env:NAME = '...')
+export DEV_DB_PASSWORD='<รหัสผ่านที่คุณตั้งเอง>'
+export DEV_STORAGE_USER='<ชื่อผู้ใช้ อย่างน้อย 3 ตัวอักษร>'
+export DEV_STORAGE_PASSWORD='<รหัสผ่าน อย่างน้อย 8 ตัวอักษร>'
+
+# PostgreSQL และ MinIO เปิดพอร์ตเฉพาะ 127.0.0.1 ของเครื่องนี้
+docker run -d --name billing-dev-db -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_PASSWORD="$DEV_DB_PASSWORD" -e POSTGRES_DB=senic_billing postgres:16-alpine
+docker run -d --name billing-dev-minio -p 127.0.0.1:9000:9000 \
+  -e MINIO_ROOT_USER="$DEV_STORAGE_USER" -e MINIO_ROOT_PASSWORD="$DEV_STORAGE_PASSWORD" \
+  pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data
+
+# ค่าที่ Backend อ่าน (ต้องตั้งในเทอร์มินัลเดียวกับที่รัน dotnet)
+export ConnectionStrings__DefaultConnection="Host=localhost;Port=5432;Database=senic_billing;Username=postgres;Password=$DEV_DB_PASSWORD"
+export Minio__Endpoint=localhost:9000
+export Minio__AccessKey="$DEV_STORAGE_USER"
+export Minio__SecretKey="$DEV_STORAGE_PASSWORD"
+```
+
+- หากไม่ตั้ง `Minio__AccessKey` และ `Minio__SecretKey` Backend ยังเริ่มทำงานได้ แต่จะมี Warning หนึ่งบรรทัด
+  และการอัปโหลดไฟล์แนบ/โลโก้จะใช้งานไม่ได้ (`/health` ยังตอบ 200 จึงให้ดู Warning ใน Log)
+- แทน `ConnectionStrings__DefaultConnection` จะตั้งแยกส่วนเป็น `Database__Host`, `Database__Port`,
+  `Database__Name`, `Database__Username`, `Database__Password` ก็ได้ (รหัสผ่านมีอักขระพิเศษได้)
+- โปรเจกต์นี้ไม่ได้ใช้ `dotnet user-secrets` ให้ใช้ Environment Variables ตามด้านบน
+- ไฟล์ `stack.env.example` ไม่ถูกอ่านโดย `dotnet run` หากต้องการลองทั้ง Stack ด้วย Docker Compose
+  ให้คัดลอกไปไว้ **นอกโฟลเดอร์ Repository** แล้วใช้ `docker compose --env-file <ไฟล์นั้น>`
+  (ต้องการ Docker network `senic-internal` และ Images จาก GHCR; ดู `docs/operations-release-notes.md`)
 
 ### 1. การรันฝั่ง Backend
 ```bash
-# เข้าสู่โฟลเดอร์ backend
+# เข้าสู่โฟลเดอร์ backend (เทอร์มินัลเดียวกับที่ตั้ง Environment Variables ในข้อ 0)
 cd backend
 
 # อัปเดตโครงสร้างฐานข้อมูล (EF Core Migrations)
@@ -162,6 +201,8 @@ npm run dev
 1. เมื่อทำการ **Push/Merge** โค้ดเข้าสู่ Branch `main`
 2. **GitHub Actions** จะทำงาน (`.github/workflows/ci-cd.yml`) โดยการ Build Docker Images ทั้ง 3 ส่วน (Backend, Frontend, Admin Frontend)
 3. อัปโหลด Images ไปที่ **GitHub Container Registry (GHCR)**
-4. ส่ง HTTP POST ผ่าน Webhook ไปยัง **Portainer** เพื่อทำการ Pull Image ใหม่และ Restart Container อัตโนมัติ (อ่านรายละเอียดเพิ่มเติมในไฟล์ `docker-compose.yml` และ `stack.env`)
+4. ส่ง HTTP POST ผ่าน Webhook ไปยัง **Portainer** เพื่อทำการ Pull Image ใหม่และ Restart Container อัตโนมัติ (อ่านรายละเอียดเพิ่มเติมในไฟล์ `docker-compose.yml`, `stack.env.example` และ `docs/operations-release-notes.md`)
 
-> **หมายเหตุ:** โปรดกำหนด `PORTAINER_WEBHOOK_URL` ใน GitHub Secrets ก่อนใช้งาน CI/CD
+> **หมายเหตุ:** โปรดกำหนด `PORTAINER_WEBHOOK_URL` ใน GitHub Secrets ก่อนใช้งาน CI/CD และกำหนดตัวแปร `HEALTH_URL` (เช่น `https://<โดเมน>/api/health`) เพื่อให้ขั้นตอน Deploy ยืนยันเวอร์ชันที่กำลังทำงานจริง
+>
+> **ค่าที่ใช้จริงบน Production อยู่ใน Environment Variables ของ Stack ใน Portainer เท่านั้น** ไฟล์ `stack.env.example` เป็นเพียงรายชื่อตัวแปรพร้อมค่าตัวอย่าง ไม่มีอะไรอ่านไฟล์ `stack.env` ตอน Deploy และห้ามนำไฟล์ `stack.env` เข้า git (CI จะไม่ผ่าน) ขั้นตอนสำหรับผู้ดูแลระบบ: `docs/operations-release-notes.md`

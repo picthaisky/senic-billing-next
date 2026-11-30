@@ -59,6 +59,32 @@ public static class PlatformRoles
         user.HasClaim(c => c.Type == ImpersonatedByClaim);
 
     /// <summary>
+    /// Whether the caller may change who can sign in to its tenant: add a user, or change a user's
+    /// name, password, role, active flag or email address (a password reset link goes there). A
+    /// support session never may, so it ends when its time is up. Every such path asks here.
+    /// </summary>
+    public static bool MayChangeAccess(ClaimsPrincipal? caller) =>
+        caller is not null && !IsImpersonation(caller);
+
+    /// <summary>The length of the audit log's user name column.</summary>
+    private const int MaxActorLength = 100;
+
+    /// <summary>
+    /// Who the audit log names for a change. In a support session that is the operator, followed by
+    /// the user the session acts as. Null when nobody is signed in.
+    /// </summary>
+    public static string? AuditActor(ClaimsPrincipal? caller)
+    {
+        var name = caller?.Identity?.Name;
+        var supportedBy = caller?.FindFirst(ImpersonatedByClaim)?.Value;
+        if (string.IsNullOrWhiteSpace(supportedBy))
+            return name;
+
+        var actor = $"{supportedBy.Trim()} (as {name})";
+        return actor.Length <= MaxActorLength ? actor : actor[..MaxActorLength];
+    }
+
+    /// <summary>
     /// The caller's role, or null when it is a reserved role outside the platform-owner tenant.
     /// Use this instead of reading the role claim directly.
     /// </summary>

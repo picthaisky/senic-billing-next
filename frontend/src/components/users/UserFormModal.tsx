@@ -62,7 +62,10 @@ export default function UserFormModal({ user, roles, onClose, onSaved }: UserFor
       setIsSaving(true);
       if (isEditing) {
         // Update
+        // The name is sent only when it was changed: a new name signs the user out everywhere.
+        const username = formData.username.trim();
         await apiClient.put(`/admin/users/${user.id}`, {
+          username: username && username !== user.username ? username : undefined,
           displayName: formData.displayName,
           email: formData.email,
           role: formData.role,
@@ -107,12 +110,12 @@ export default function UserFormModal({ user, roles, onClose, onSaved }: UserFor
               name="username"
               value={formData.username}
               onChange={handleChange}
-              disabled={isEditing}
+              maxLength={100}
               className="w-full px-4 py-2 bg-[var(--color-bg)] border border-[var(--color-border)] rounded-xl focus:ring-2 focus:ring-[var(--color-primary)] focus:border-[var(--color-primary)] transition-all disabled:opacity-50 text-[var(--color-text)]"
               placeholder="e.g. jdoe"
-              required={!isEditing}
+              required
             />
-            {isEditing && <p className="text-xs text-[var(--color-text-muted)] mt-1">{t('usersPage.usernameCannotChange')}</p>}
+            {isEditing && <p className="text-xs text-[var(--color-text-muted)] mt-1">{t('usersPage.usernameChangeHint')}</p>}
           </div>
 
           <div>

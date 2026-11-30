@@ -78,30 +78,27 @@ public class AuthController : ControllerBase
         Unauthorized(new ApiResponse<LoginResponse>(false, "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง", null));
 
     /// <summary>The same for every name, whether or not it exists.</summary>
-    private ObjectResult TooManyAttempts(TimeSpan wait)
+    /// <param name="atSignIn">Also says how someone who is kept waiting gets in: with the reset link.</param>
+    private ObjectResult TooManyAttempts(TimeSpan wait, bool atSignIn = false)
     {
         var seconds = Math.Max(1, (int)Math.Ceiling(wait.TotalSeconds));
         if (HttpContext is not null)
             Response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
+        var (hintThai, hint) = atSignIn
+            ? (" หากยังเข้าไม่ได้ ให้ใช้ \"ลืมรหัสผ่าน\" เพื่อรับลิงก์ตั้งรหัสผ่านใหม่ทางอีเมล", " If this goes on, use \"Forgot password\" to get a reset link by email.")
+            : (string.Empty, string.Empty);
         return StatusCode(StatusCodes.Status429TooManyRequests, new
         {
             success = false,
             code = "too_many_attempts",
-            message = $"มีการลองหลายครั้งเกินไป กรุณารอ {seconds} วินาทีแล้วลองใหม่ (Too many attempts. Please wait {seconds} seconds and try again.)",
+            message = $"มีการลองหลายครั้งเกินไป กรุณารอ {seconds} วินาทีแล้วลองใหม่{hintThai} (Too many attempts. Please wait {seconds} seconds and try again.{hint})",
             retryAfterSeconds = seconds
         });
     }
 
     /// <summary>Makes this browser known for the name, but only when nobody else has the name.</summary>
-    private async Task<bool> RememberBrowserAsync(AppUser user, CancellationToken ct)
-    {
-        var name = Usernames.Normalize(user.Username);
-        if (Service<KnownBrowser>() is not { } browsers || await Usernames.IsUsedAsync(dbContext, name, user.Id, ct))
-            return false;
-
-        browsers.Remember(HttpContext, name);
-        return true;
-    }
+    private async Task<bool> RememberBrowserAsync(AppUser user, CancellationToken ct) =>
+        Service<KnownBrowser>() is { } browsers && await browsers.RememberAsync(HttpContext, dbContext, user, ct);
 
     /// <summary>
     /// Demo login hands out a platform-admin token without a password, so it exists only when
@@ -115,11 +112,16 @@ public class AuthController : ControllerBase
     /// <summary>What the login screens need to know before anyone has signed in.</summary>
     [HttpGet("config")]
     [AllowAnonymous]
-    public ActionResult<ApiResponse<AuthClientConfig>> GetClientConfig() =>
-        Ok(new ApiResponse<AuthClientConfig>(true, "สำเร็จ", new AuthClientConfig(
-            DemoLoginAvailable,
-            SelfSignup.IsOpen(_configuration, Entitlements.SnapshotMode),
-            SelfSignup.Url(_configuration, Entitlements.SnapshotMode))));
+    public async Task<ActionResult<ApiResponse<AuthClientConfig>>> GetClientConfig(CancellationToken ct)
+    {
+        // Open only when a sign-up would really be accepted: there must be a plan for it.
+        var snapshotMode = Entitlements.SnapshotMode;
+        var open = SelfSignup.IsOpen(_configuration, snapshotMode) &&
+                   await SelfSignup.FindPlanAsync(dbContext, _configuration, ct) is not null;
+
+        return Ok(new ApiResponse<AuthClientConfig>(true, "สำเร็จ", new AuthClientConfig(
+            DemoLoginAvailable, open, SelfSignup.Url(_configuration, snapshotMode))));
+    }
 
     /// <summary>
     /// Login and receive JWT token. The answer is the same for an unknown name, a wrong password and
@@ -138,10 +140,12 @@ public class AuthController : ControllerBase
 
         var name = Usernames.Normalize(request.Username);
         var throttle = Service<AuthThrottle>();
-        var browser = Service<KnownBrowser>()?.Find(HttpContext?.Request, name);
+        var browser = Service<KnownBrowser>() is { } browsers
+            ? await browsers.FindAsync(HttpContext?.Request, dbContext, name, ct)
+            : null;
 
         if (throttle?.PauseFor(name, browser) is { } paused)
-            return TooManyAttempts(paused);
+            return TooManyAttempts(paused, atSignIn: true);
 
         AppUser? user;
         bool needsUpgrade;
@@ -150,7 +154,7 @@ public class AuthController : ControllerBase
             if (turn is { IsAcquired: false })
                 return TooManyAttempts(TimeSpan.FromSeconds(5));
             if (throttle?.Begin(name, browser) is { } wait)
-                return TooManyAttempts(wait);
+                return TooManyAttempts(wait, atSignIn: true);
 
             (user, needsUpgrade) = await FindByPasswordAsync(request.Username, request.Password, ct);
         }
@@ -168,9 +172,11 @@ public class AuthController : ControllerBase
         }
 
         // A name that several accounts share keeps its count: otherwise one of them could clear it
-        // and go on guessing the password of another.
+        // and go on guessing the password of another. Only this attempt, which was right, is taken back.
         if (await RememberBrowserAsync(user, ct))
             throttle?.Succeeded(name, browser);
+        else
+            throttle?.TakeBack(name, browser);
 
         var isPlatformAdmin = ClaimsPrincipalExtensions.IsPlatformAdminUser(user.Role, user.TenantId);
         if (!isPlatformAdmin && user.Tenant is not null &&
@@ -191,7 +197,13 @@ public class AuthController : ControllerBase
             var checkedHash = user.PasswordHash;
             await UserSessions.LockAsync(dbContext, user.Id, ct);
             await dbContext.Entry(user).ReloadAsync(ct);
-            if (dbContext.Entry(user).State == EntityState.Detached || !user.IsActive || user.PasswordHash != checkedHash)
+            if (dbContext.Entry(user).State == EntityState.Detached || !user.IsActive)
+                return InvalidLogin();
+
+            // The stored password changed meanwhile. That can be this same password in a newer
+            // format, saved by another sign-in at the same moment, so it is checked once more.
+            if (user.PasswordHash != checkedHash &&
+                !PasswordHasher.VerifyPassword(request.Password, user.PasswordHash, out needsUpgrade))
                 return InvalidLogin();
 
             if (needsUpgrade)
@@ -388,7 +400,10 @@ public class AuthController : ControllerBase
             ct: ct);
 
         if (!result.Success || result.Tenant is null || result.AdminUser is null)
+        {
+            Service<AuthThrottle>()?.GiveBackSignup();
             return BadRequest(new ApiResponse<LoginResponse>(false, result.Message, null));
+        }
 
         var user = result.AdminUser;
         var tenant = result.Tenant;

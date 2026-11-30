@@ -232,6 +232,22 @@ test('A blocked organization is explained in place: no sign-out, no page left op
     assert.ok(th[key], `th subscription.${key}`);
     assert.ok(en[key], `en subscription.${key}`);
   }
+
+  // The date is shown for every reason, also while the period is still running: no text calls it past.
+  assert.doesNotMatch(en.periodEnd, /ended|expired/i);
+  assert.doesNotMatch(th.periodEnd, /แล้ว/);
+});
+
+test('An administrator can rename a user, and the name is sent only when it changed', () => {
+  const form = read('components', 'users', 'UserFormModal.tsx');
+  assert.doesNotMatch(form, /disabled=\{isEditing\}/);
+  assert.match(form, /username: username && username !== user\.username \? username : undefined,/);
+  assert.match(form, /t\('usersPage\.usernameChangeHint'\)/);
+  for (const language of ['th', 'en']) {
+    const users = resources[language].translation.usersPage;
+    assert.ok(users.usernameChangeHint, `${language} usersPage.usernameChangeHint`);
+    assert.equal(users.usernameCannotChange, undefined);
+  }
 });
 
 test('After a password change this browser keeps working with the new token from the answer', () => {

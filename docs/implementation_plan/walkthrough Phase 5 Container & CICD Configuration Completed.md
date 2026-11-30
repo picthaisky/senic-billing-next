@@ -1,5 +1,7 @@
 # 🐳 Phase 5: Container & CI/CD Configuration Completed
 
+> **Superseded.** This walkthrough describes the first setup and is kept for history. Do not paste values from a `stack.env` file into Portainer: the live values are the stack's environment variables in Portainer, `stack.env.example` lists the names with placeholders only, and `stack.env` is not tracked. Follow `docs/operations-release-notes.md`.
+
 We have successfully configured the project for deployment to Portainer via Docker Swarm/Compose. The configuration now supports all the dynamic ports and secret keys introduced in the latest phases.
 
 ## 🛠️ What Was Configured
