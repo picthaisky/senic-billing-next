@@ -217,6 +217,159 @@ async function setupAdminMocks(page: Page) {
   });
 }
 
+test('While the platform manages tenants, the console shows the entitlements and changes nothing', async ({ page }) => {
+  await setupAdminMocks(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('sa_token', 'sa-jwt-token');
+    localStorage.setItem('sa_locale', 'en');
+  });
+  const tenant = (id: string, values: Record<string, unknown>) => ({
+    id, companyName: id, email: null, currentPlan: 'Platform Pro', maxUsers: 3, maxDocumentsPerMonth: -1,
+    userCount: 2, documentsCreatedThisMonth: 7, managedByPlatform: true, ...values,
+  });
+  const writes: string[] = [];
+  await page.route('**/api/superadmin/**', async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    const json = (body: unknown) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, ...(body as object) }) });
+    if (route.request().method() !== 'GET') writes.push(pathname);
+    if (pathname.endsWith('/tenants')) {
+      return json({
+        managedByPlatform: true,
+        data: [
+          tenant('Working shop', { subscriptionStatus: 'Trial' }),
+          tenant('Finished shop', { subscriptionStatus: 'Active', blockedReason: 'ended' }),
+          tenant('Suspended shop', { subscriptionStatus: 'Suspended', blockedReason: 'status' }),
+          tenant('Unknown shop', { currentPlan: 'N/A', maxUsers: -1, blockedReason: 'no_entitlement' }),
+          tenant('Owner', { managedByPlatform: false, subscriptionStatus: 'Active', currentPlan: 'Old plan' }),
+        ],
+      });
+    }
+    if (pathname.endsWith('/plans')) return json({ managedByPlatform: true, data: [] });
+    if (pathname.endsWith('/stats')) {
+      return json({ data: { totalTenants: 5, activeTenants: 2, totalUsers: 9, managedByPlatform: true, recentInvoices: [] } });
+    }
+    if (pathname.endsWith('/invoices')) {
+      return json({
+        total: 1,
+        data: [{
+          id: 'bill-1', tenantName: 'Working shop', planName: 'Old plan', amount: 990, billingCycle: 'Monthly', status: 'Pending',
+          startDate: '2026-11-01T00:00:00Z', endDate: '2026-12-01T00:00:00Z', createdAt: '2026-11-01T00:00:00Z', managedByPlatform: true,
+        }],
+      });
+    }
+    if (pathname.endsWith('/payments-to-review')) {
+      return json({
+        total: 1,
+        data: [{
+          chargeId: 'chrg_1', purpose: 'Subscription', tenantName: 'Working shop', subscriptionId: 'bill-1', planName: 'Old plan',
+          billingCycle: 'Monthly', billStatus: 'Pending', amount: 990, currency: 'THB', reason: 'managed_by_platform', canConfirm: false,
+          recordedAt: '2026-11-02T00:00:00Z',
+        }],
+      });
+    }
+    return json({ data: [] });
+  });
+
+  await page.goto('/');
+  await expect(page.getByText('See the platform for income')).toBeVisible();
+
+  await page.getByRole('link', { name: 'Tenants' }).click();
+  const row = (name: string) => page.getByRole('row').filter({ hasText: name });
+  await expect(page.getByRole('note')).toContainText('managed on the platform');
+  await expect(page.getByRole('button', { name: 'Add Tenant' })).toHaveCount(0);
+  await expect(row('Working shop')).toContainText('Trial');
+  await expect(row('Working shop')).toContainText('2 / 3');
+  await expect(row('Working shop')).toContainText('7 / Unlimited');
+  await expect(row('Finished shop')).toContainText('Active (time has run out)');
+  await expect(row('Suspended shop')).toContainText('Suspended');
+  await expect(row('Unknown shop')).toContainText('No entitlement received');
+  for (const name of ['Working shop', 'Finished shop', 'Suspended shop', 'Unknown shop']) {
+    await expect(row(name).getByRole('combobox')).toHaveCount(0);
+    await expect(row(name).getByRole('button', { name: /Suspend Tenant|Activate Tenant/ })).toHaveCount(0);
+  }
+  // The owner organization still uses its own fields.
+  await expect(row('Owner').getByRole('combobox')).toBeVisible();
+  await expect(row('Owner').getByRole('button', { name: 'Suspend Tenant' })).toBeVisible();
+
+  await page.locator('a[href="/packages"]').first().click();
+  await expect(page.getByRole('note')).toContainText('have no effect');
+
+  await page.locator('a[href="/invoices"]').first().click();
+  await expect(page.getByText('Managed on the platform', { exact: true })).toBeVisible();
+  await expect(page.getByText('The platform now manages the plan. Record this payment there, or refund it')).toBeVisible();
+  await expect(page.getByRole('button', { name: /Confirm/ })).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test('A session that has ended leads to the sign-in page once', async ({ page }) => {
+  await setupAdminMocks(page);
+  await page.goto('/');
+  await page.evaluate(() => localStorage.setItem('sa_token', 'ended-token'));
+  let refused = 0;
+  await page.route('**/api/superadmin/**', (route) => {
+    refused += 1;
+    return route.fulfill({ status: 401 });
+  });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Senic Super Admin Portal' })).toBeVisible();
+  expect(refused).toBeGreaterThan(0);
+  const before = refused;
+  await page.waitForTimeout(1000);
+  expect(refused).toBe(before);
+  expect(await page.evaluate(() => localStorage.getItem('sa_token'))).toBeNull();
+});
+
+test('The console says why a change was refused, and lists shared user names', async ({ page }) => {
+  await setupAdminMocks(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('sa_token', 'sa-jwt-token');
+    localStorage.setItem('sa_locale', 'en');
+  });
+  await page.route('**/api/superadmin/tenants/ten-1/plan', (route) =>
+    route.fulfill({
+      status: 409,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: false, code: 'tenant_blocked', message: 'Activate it before you change its plan.' }),
+    })
+  );
+  await page.route('**/api/superadmin/users/duplicate-usernames', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        success: true,
+        truncated: false,
+        data: [{
+          normalizedName: 'cashier',
+          users: [
+            { userId: 'user-1', tenantName: 'First shop', username: 'cashier', isActive: true, lastLoginAt: '2026-11-01T00:00:00Z' },
+            { userId: 'user-2', tenantName: 'Second shop', username: '<b>Cashier</b>', isActive: false },
+          ],
+        }],
+      }),
+    })
+  );
+
+  await page.goto('/tenants');
+  await page.getByRole('row').filter({ hasText: 'owner@siamtech.co.th' }).getByRole('combobox').selectOption('plan-1');
+  // Choosing the plan it already has sends nothing, so choose "no change" first.
+  await page.getByRole('row').filter({ hasText: 'owner@siamtech.co.th' }).getByRole('combobox').evaluate((el) => {
+    const select = el as HTMLSelectElement;
+    select.selectedIndex = 0;
+    select.selectedIndex = 1;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect(page.getByText('Activate it before you change its plan.')).toBeVisible();
+
+  const report = page.getByText('1 user name(s) used by more than one account');
+  await report.click();
+  await expect(page.getByText('First shop · active')).toBeVisible();
+  await expect(page.getByText('Second shop · inactive')).toBeVisible();
+  await expect(page.getByText('<b>Cashier</b>')).toBeVisible(); // shown as text
+  await expect(page.locator('details').getByRole('button')).toHaveCount(0); // it can only be read
+});
+
 test('Super Admin Portal enforces token isolation and completes Dashboard, Tenants, Packages, Invoices & Announcements E2E', async ({
   page,
 }) => {

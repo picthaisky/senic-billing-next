@@ -4,6 +4,7 @@ using SenicBilling.Domain.Entities;
 using SenicBilling.Infrastructure.Auth;
 using SenicBilling.Infrastructure.Data;
 using SenicBilling.Infrastructure.Entitlements;
+using SenicBilling.Infrastructure.Payments;
 using SenicBilling.Infrastructure.Services;
 
 namespace SenicBilling.API.Services;
@@ -20,6 +21,20 @@ public static class TenantOnboardingHelper
         AppUser? AdminUser = null,
         string? ErrorCode = null);
 
+    /// <summary>
+    /// Creates a tenant, its defaults and its first user, all or nothing. It uses the caller's
+    /// transaction when there is one, and otherwise its own.
+    /// </summary>
+    /// <param name="planId">
+    /// The plan, which must exist and be active. Null means the cheapest active plan, unless
+    /// <paramref name="assignDefaultPlan"/> is false. Anonymous sign-up always passes the plan that
+    /// <see cref="Security.SelfSignup"/> chose, never one from the visitor.
+    /// </param>
+    /// <param name="assignDefaultPlan">
+    /// False only for a tenant that the platform creates. The platform decides its plan, so this
+    /// product's own fields hold no plan and no end date. Until entitlements are enforced (or if
+    /// that is switched off again) the tenant works without plan limits.
+    /// </param>
     public static async Task<ProvisionResult> ProvisionTenantAsync(
         SenicBillingDbContext dbContext,
         IAccountingService? accountingService,
@@ -38,10 +53,11 @@ public static class TenantOnboardingHelper
         Guid? auditTenantId,
         CancellationToken ct = default,
         Guid? tenantId = null,
-        string? adminEmail = null)
+        string? adminEmail = null,
+        bool assignDefaultPlan = true)
     {
-        var trimmedCompany = companyName.Trim();
-        var trimmedUsername = adminUsername.Trim();
+        var trimmedCompany = companyName?.Trim() ?? string.Empty;
+        var trimmedUsername = adminUsername?.Trim() ?? string.Empty;
 
         if (string.IsNullOrWhiteSpace(trimmedCompany))
             return new ProvisionResult(false, "กรุณาระบุชื่อบริษัท / องค์กร", ErrorCode: ErrorValidation);
@@ -49,8 +65,17 @@ public static class TenantOnboardingHelper
         if (string.IsNullOrWhiteSpace(trimmedUsername) || trimmedUsername.Length < 3)
             return new ProvisionResult(false, "ชื่อผู้ใช้ต้องมีอย่างน้อย 3 ตัวอักษร", ErrorCode: ErrorValidation);
 
-        if (string.IsNullOrWhiteSpace(adminPassword) || adminPassword.Length < 6)
-            return new ProvisionResult(false, "รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร", ErrorCode: ErrorValidation);
+        if (Usernames.Clean(trimmedUsername) is null)
+            return new ProvisionResult(false, Usernames.InvalidMessage, ErrorCode: ErrorValidation);
+
+        if (!PasswordRules.IsAcceptable(adminPassword))
+            return new ProvisionResult(false, PasswordRules.Message, ErrorCode: ErrorValidation);
+
+        // The sizes of the database columns.
+        if (IsLongerThan(trimmedCompany, 200) || IsLongerThan(taxId, 13) || IsLongerThan(email, 200) ||
+            IsLongerThan(phone, 50) || IsLongerThan(address, 500) || IsLongerThan(branchName, 100) ||
+            IsLongerThan(adminDisplayName, 200) || IsLongerThan(adminEmail, 200))
+            return new ProvisionResult(false, "ข้อมูลบางช่องยาวเกินกำหนด (Some of the information is too long.)", ErrorCode: ErrorValidation);
 
         // Signup, the console and the integration API all create tenants here. A new tenant is
         // never the platform-owner tenant, and its first user is only its own administrator.
@@ -58,24 +83,29 @@ public static class TenantOnboardingHelper
         if (tenantId == PlatformTenant.OwnerTenantId || !PlatformRoles.MayHold(ownerRole, tenantId ?? Guid.Empty))
             return new ProvisionResult(false, "ไม่สามารถสร้างองค์กรนี้ได้", ErrorCode: ErrorValidation);
 
-        var normalizedLower = trimmedUsername.ToLowerInvariant();
-        var usernameExists = await dbContext.AppUsers
-            .IgnoreQueryFilters()
-            .AnyAsync(u => u.Username.ToLower() == normalizedLower, ct);
+        await using var transaction = dbContext.Database.CurrentTransaction is null
+            ? await SubscriptionBilling.BeginAsync(dbContext, ct)
+            : null;
 
-        if (usernameExists)
-            return new ProvisionResult(false, $"ชื่อผู้ใช้ \"{trimmedUsername}\" ถูกใช้งานแล้ว กรุณาใช้ชื่ออื่น", ErrorCode: ErrorUsernameTaken);
+        if (!await Usernames.TryReserveAsync(dbContext, trimmedUsername, ct))
+            return new ProvisionResult(false, Usernames.TakenMessage, ErrorCode: ErrorUsernameTaken);
 
         SubscriptionPlan? plan = null;
         if (planId.HasValue && planId.Value != Guid.Empty)
         {
-            plan = await dbContext.SubscriptionPlans.FirstOrDefaultAsync(p => p.Id == planId.Value, ct);
+            plan = await dbContext.SubscriptionPlans.FirstOrDefaultAsync(p => p.Id == planId.Value && p.IsActive, ct);
+            if (plan is null)
+                return new ProvisionResult(
+                    false, "ไม่พบแพ็กเกจที่เลือก หรือแพ็กเกจนี้ปิดใช้งานแล้ว (This plan does not exist or is not active.)",
+                    ErrorCode: ErrorValidation);
         }
-
-        plan ??= await dbContext.SubscriptionPlans
-            .Where(p => p.IsActive)
-            .OrderBy(p => p.MonthlyPrice)
-            .FirstOrDefaultAsync(ct);
+        else if (assignDefaultPlan)
+        {
+            plan = await dbContext.SubscriptionPlans
+                .Where(p => p.IsActive)
+                .OrderBy(p => p.MonthlyPrice)
+                .FirstOrDefaultAsync(ct);
+        }
 
         var now = DateTime.UtcNow;
         var tenant = new Tenant
@@ -90,7 +120,7 @@ public static class TenantOnboardingHelper
             BranchName = string.IsNullOrWhiteSpace(branchName) ? "สำนักงานใหญ่" : branchName.Trim(),
             CurrentPlanId = plan?.Id,
             SubscriptionStatus = "Active",
-            SubscriptionValidUntil = now.AddDays(30),
+            SubscriptionValidUntil = assignDefaultPlan ? now.AddDays(30) : null,
             IsActive = true,
             CreatedAt = now
         };
@@ -147,6 +177,11 @@ public static class TenantOnboardingHelper
             ?? new AccountingService(dbContext, new DocumentNumberGeneratorService(dbContext));
         await effectiveAccounting.EnsureDefaultChartOfAccountsAsync(tenant.Id, ct);
 
+        if (transaction is not null)
+            await transaction.CommitAsync(ct);
+
         return new ProvisionResult(true, "สร้างองค์กรสำเร็จ", tenant, adminUser);
     }
+
+    private static bool IsLongerThan(string? value, int length) => value?.Trim().Length > length;
 }

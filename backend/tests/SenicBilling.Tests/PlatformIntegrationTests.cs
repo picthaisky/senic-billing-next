@@ -478,6 +478,7 @@ public partial class PlatformIntegrationTests
         Assert.True(capabilities.OneTenantPerTaxId);
         Assert.True(capabilities.SupportsAnnouncements);
         Assert.True(capabilities.SupportsLegacyImport);
+        Assert.False(capabilities.SupportsOwnerRecovery);
     }
 
     // ── integration API: upsert ─────────────────────────────────────────────

@@ -60,7 +60,9 @@ public partial class PlatformIntegrationController(
         // Shown as banners to tenant users; the product's own announcements are kept apart.
         SupportsAnnouncements: true,
         // GET /legacy/plans and TenantState.legacy (PlatformIntegrationController.Legacy.cs).
-        SupportsLegacyImport: true));
+        SupportsLegacyImport: true,
+        // An owner who forgot the password uses the reset link by e-mail, as every user does.
+        SupportsOwnerRecovery: false));
 
     // ── tenants ─────────────────────────────────────────────────────────────
 
@@ -147,7 +149,8 @@ public partial class PlatformIntegrationController(
         TenantOnboardingHelper.ProvisionResult result;
         try
         {
-            // One transaction for the tenant, its defaults, its owner and its chart of accounts.
+            // One transaction for the tenant, its defaults, its owner and its chart of accounts. It
+            // also holds the owner's user name until the owner is saved, as every other route does.
             await using var transaction = dbContext.Database.IsRelational()
                 ? await dbContext.Database.BeginTransactionAsync(ct)
                 : null;
@@ -170,7 +173,9 @@ public partial class PlatformIntegrationController(
                 auditTenantId: null,
                 ct: ct,
                 tenantId: tenantId,
-                adminEmail: ownerEmail);
+                adminEmail: ownerEmail,
+                // Its plan is the platform's entitlement. The legacy block then says "no-plan".
+                assignDefaultPlan: false);
 
             if (result.Success && transaction is not null)
                 await transaction.CommitAsync(ct);
@@ -191,6 +196,13 @@ public partial class PlatformIntegrationController(
         if (!result.Success || result.Tenant is null)
         {
             dbContext.ChangeTracker.Clear();
+
+            // Two identical calls raced: this one waited for the user name that the other one has
+            // just given to this tenant's owner. Answer as the repeat.
+            var created = await dbContext.Tenants.FirstOrDefaultAsync(t => t.Id == tenantId, ct);
+            if (created is not null)
+                return await UpdateProfileAsync(created, name, taxId, email, phone, address, ct);
+
             return result.ErrorCode == TenantOnboardingHelper.ErrorUsernameTaken
                 ? ProblemResult(409, "owner_login_taken", $"The owner login \"{username}\" is already used by another tenant.")
                 : Invalid(result.Message);
@@ -307,7 +319,7 @@ public partial class PlatformIntegrationController(
         var tenant = await FindTenantAsync(tenantId, tracking: false, ct);
         if (tenant is null) return TenantNotFound();
 
-        var lifetime = TimeSpan.FromMinutes(Math.Clamp(options.Value.ImpersonationMinutes, 1, 480));
+        var lifetime = UserSessions.ShortSupportLifetime(options.Value);
         var issued = await TenantImpersonationHelper.IssueAsync(
             dbContext,
             jwtTokenService,

@@ -28,6 +28,7 @@ interface PlanFormState {
 export default function PackagesList() {
   const { t } = useAdminLocale();
   const [plans, setPlans] = useState<PlanDto[]>([]);
+  const [managedByPlatform, setManagedByPlatform] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formData, setFormData] = useState<PlanFormState>({
@@ -40,15 +41,19 @@ export default function PackagesList() {
     isActive: true,
   });
 
-  const loadPlans = useCallback(async (): Promise<PlanDto[] | null> => {
+  const loadPlans = useCallback(async () => {
     const res = await saApiClient.get('/superadmin/plans');
-    return res.data?.success ? (res.data.data as PlanDto[]) : null;
+    return {
+      plans: res.data?.success ? (res.data.data as PlanDto[]) : null,
+      managedByPlatform: res.data?.managedByPlatform === true,
+    };
   }, []);
 
   const fetchPlans = useCallback(async () => {
     try {
-      const data = await loadPlans();
-      if (data) setPlans(data);
+      const result = await loadPlans();
+      if (result.plans) setPlans(result.plans);
+      setManagedByPlatform(result.managedByPlatform);
     } catch (error) {
       console.error('Failed to fetch plans', error);
     }
@@ -57,8 +62,10 @@ export default function PackagesList() {
   useEffect(() => {
     let active = true;
     loadPlans()
-      .then((data) => {
-        if (active && data) setPlans(data);
+      .then((result) => {
+        if (!active) return;
+        if (result.plans) setPlans(result.plans);
+        setManagedByPlatform(result.managedByPlatform);
       })
       .catch((error) => {
         console.error('Failed to fetch plans', error);
@@ -128,6 +135,12 @@ export default function PackagesList() {
           <Plus size={20} /> {t.packages.createBtn}
         </button>
       </div>
+
+      {managedByPlatform && (
+        <p role="note" className="p-3.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-sm">
+          {t.packages.managedNotice}
+        </p>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         {plans.map((plan) => (

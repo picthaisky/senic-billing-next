@@ -27,6 +27,14 @@ starts:
 
 Run the SQL below in a read-only session unless a step says otherwise.
 
+**The release after this one** is described in `docs/access-release-notes.md`. It closes items
+that this guide left open: sessions end when a user's password, role or active flag changes;
+**Assign Plan** in the admin console no longer lifts a suspension and is recorded in the audit log;
+the audit log stores no password hashes or other secrets; and recording a payment by hand,
+cancelling a document and bank reconciliation take the same document lock as an online payment. It
+also adds one migration (`20261130071533_AddUserSecurityStamp`, one empty column). Everything in
+this guide still applies.
+
 ## 1. What changes for users
 
 | Who | What they see |

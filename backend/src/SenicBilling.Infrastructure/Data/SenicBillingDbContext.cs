@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using SenicBilling.Domain.Entities;
 
 namespace SenicBilling.Infrastructure.Data;
@@ -42,6 +43,41 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
     public DbSet<AccountingPeriodLock> AccountingPeriodLocks => Set<AccountingPeriodLock>();
     public DbSet<PlatformAnnouncement> PlatformAnnouncements => Set<PlatformAnnouncement>();
     public DbSet<TenantEntitlement> TenantEntitlements => Set<TenantEntitlement>();
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        EndSessionsOfChangedUsers();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        EndSessionsOfChangedUsers();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    /// <summary>
+    /// Gives a user a new <see cref="AppUser.SecurityStamp"/> when the password, role or active flag
+    /// changes. It is here so that no path can forget it. The stamp is random, not a counter, so two
+    /// changes at the same time can never end with a stamp that some token already has.
+    /// </summary>
+    private void EndSessionsOfChangedUsers()
+    {
+        foreach (var entry in ChangeTracker.Entries<AppUser>().Where(e => e.State == EntityState.Modified).ToList())
+        {
+            if (HasChanged(entry.Property(u => u.Role)) ||
+                HasChanged(entry.Property(u => u.IsActive)) ||
+                (HasChanged(entry.Property(u => u.PasswordHash)) && !entry.Entity.KeepSessionsForHashUpgrade))
+            {
+                entry.Property(u => u.SecurityStamp).CurrentValue = Guid.NewGuid();
+            }
+
+            entry.Entity.KeepSessionsForHashUpgrade = false;
+        }
+    }
+
+    private static bool HasChanged<T>(PropertyEntry<AppUser, T> property) =>
+        property.IsModified && !EqualityComparer<T>.Default.Equals(property.OriginalValue, property.CurrentValue);
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -258,6 +294,8 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
                 .WithMany(t => t.Users)
                 .HasForeignKey(e => e.TenantId)
                 .OnDelete(DeleteBehavior.Restrict);
+
+            entity.Ignore(e => e.KeepSessionsForHashUpgrade);
 
             // Unique username per tenant
             entity.HasIndex(e => new { e.TenantId, e.Username }).IsUnique();

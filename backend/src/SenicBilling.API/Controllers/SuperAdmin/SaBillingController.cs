@@ -33,13 +33,20 @@ public class SaBillingController(SenicBillingDbContext dbContext) : ControllerBa
     public async Task<IActionResult> GetPlatformStats(CancellationToken ct)
     {
         var totalTenants = await dbContext.Tenants.CountAsync(ct);
-        var activeTenants = await dbContext.Tenants.CountAsync(t => t.IsActive && t.SubscriptionStatus == "Active", ct);
+        // While entitlements are enforced, only they say who may work. They hold no prices, so the
+        // monthly income is known only on the platform.
+        var managedByPlatform = Entitlements.SnapshotMode;
+        var activeTenants = managedByPlatform
+            ? (await Entitlements.GetAccessForAllTenantsAsync(ct)).Values.Count(a => a.MayWork)
+            : await dbContext.Tenants.CountAsync(t => t.IsActive && t.SubscriptionStatus == "Active", ct);
         var totalUsers = await dbContext.AppUsers.IgnoreQueryFilters().CountAsync(ct);
 
-        var mrr = await dbContext.Tenants
-            .Include(t => t.CurrentPlan)
-            .Where(t => t.IsActive && t.SubscriptionStatus == "Active" && t.CurrentPlan != null)
-            .SumAsync(t => (decimal?)t.CurrentPlan!.MonthlyPrice, ct) ?? 0m;
+        decimal? mrr = managedByPlatform
+            ? null
+            : await dbContext.Tenants
+                .Include(t => t.CurrentPlan)
+                .Where(t => t.IsActive && t.SubscriptionStatus == "Active" && t.CurrentPlan != null)
+                .SumAsync(t => (decimal?)t.CurrentPlan!.MonthlyPrice, ct) ?? 0m;
 
         var recentSubscriptions = await dbContext.TenantSubscriptions
             .Include(s => s.Tenant)
@@ -74,6 +81,7 @@ public class SaBillingController(SenicBillingDbContext dbContext) : ControllerBa
                 activeTenants,
                 totalUsers,
                 mrr,
+                managedByPlatform,
                 recentInvoices = recentSubscriptions
             }
         });
@@ -108,6 +116,7 @@ public class SaBillingController(SenicBillingDbContext dbContext) : ControllerBa
                     (s.OmiseChargeId != null && s.OmiseChargeId.ToLower().Contains(text)));
         }
 
+        var snapshotMode = Entitlements.SnapshotMode;
         var total = await query.CountAsync(ct);
         var subscriptions = await query
             .OrderByDescending(s => s.CreatedAt).ThenBy(s => s.Id)
@@ -116,6 +125,8 @@ public class SaBillingController(SenicBillingDbContext dbContext) : ControllerBa
             .Select(s => new
             {
                 s.Id,
+                // Its bills cannot be confirmed here.
+                ManagedByPlatform = snapshotMode && s.TenantId != PlatformTenant.OwnerTenantId,
                 // The charge id, the bank transfer reference or the free plan's reference.
                 Reference = s.OmiseChargeId,
                 HasOpenReview = dbContext.GatewayChargeRecords.Any(r =>
@@ -209,7 +220,8 @@ public class SaBillingController(SenicBillingDbContext dbContext) : ControllerBa
                 Amount = record.AmountSatang / 100m,
                 record.Currency,
                 Reason = record.ReviewReason,
-                CanConfirm = bill is not null && IsPending(bill) && IsConfirmable(record.ReviewReason),
+                CanConfirm = bill is not null && IsPending(bill) && IsConfirmable(record.ReviewReason) &&
+                             !Entitlements.IsManagedByPlatform(record.TenantId),
                 record.RecordedAt
             });
         }
@@ -300,6 +312,16 @@ public class SaBillingController(SenicBillingDbContext dbContext) : ControllerBa
         if (reviewedChargeId is not null && !GatewayCharges.IsValidChargeId(reviewedChargeId))
             return ReviewNotMatched();
 
+        // Confirming it would change only the old plan fields, and the customer would get nothing.
+        if (Entitlements.IsManagedByPlatform(tenantId.Value))
+            return Conflict(new
+            {
+                success = false,
+                code = EntitlementMessages.ManagedByPlatformCode,
+                message = "แพ็กเกจขององค์กรนี้จัดการบนระบบกลาง จึงยืนยันบิลที่นี่ไม่ได้ กรุณาบันทึกการชำระเงินบนระบบกลางหรือคืนเงิน " +
+                          "(The platform manages this organization's plan, so this bill cannot be confirmed here. Record the payment on the platform, or refund it.)"
+            });
+
         // The same locks as an online payment, so the two cannot both give the plan.
         dbContext.ChangeTracker.Clear();
         await using var transaction = await SubscriptionBilling.BeginAsync(dbContext, ct);
@@ -349,8 +371,7 @@ public class SaBillingController(SenicBillingDbContext dbContext) : ControllerBa
                 });
         }
 
-        var entitlements = EntitlementService.Resolve(HttpContext?.RequestServices, dbContext);
-        if (await SubscriptionBilling.IsBlockedAsync(entitlements, tenant, ct))
+        if (await SubscriptionBilling.IsBlockedAsync(Entitlements, tenant, ct))
             return Conflict(new
             {
                 success = false,
@@ -395,6 +416,9 @@ public class SaBillingController(SenicBillingDbContext dbContext) : ControllerBa
         code = "review_not_matched",
         message = "รายการชำระเงินนี้ไม่ได้รอการตรวจสอบ หรือไม่ใช่ของบิลนี้"
     });
+
+    private IEntitlementService Entitlements =>
+        EntitlementService.Resolve(HttpContext?.RequestServices, dbContext);
 
     private static bool IsPending(TenantSubscription subscription) =>
         string.Equals(subscription.Status, SubscriptionBilling.Pending, StringComparison.OrdinalIgnoreCase);

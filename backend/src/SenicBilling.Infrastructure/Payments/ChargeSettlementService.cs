@@ -52,6 +52,8 @@ public sealed class ChargeSettlementService(
     public const string ReasonAmountMismatch = "amount_mismatch";
     public const string ReasonRefunded = "refunded";
     public const string ReasonTenantBlocked = "tenant_blocked";
+    /// <summary>The platform decides this tenant's plan now, so the payment must not change it here.</summary>
+    public const string ReasonManagedByPlatform = "managed_by_platform";
     public const string ReasonAmbiguous = "charge_id_not_unique";
     public const string ReasonDocumentMissing = "document_missing";
     public const string ReasonDocumentPaid = "document_already_paid";
@@ -174,6 +176,8 @@ public sealed class ChargeSettlementService(
             matches.Count > 1 ? ReasonAmbiguous
             : !string.Equals(subscription.Status, SubscriptionBilling.Pending, StringComparison.OrdinalIgnoreCase) ? ReasonNotPending
             : charge.RefundedSatang != 0 ? ReasonRefunded
+            // Before the reasons that let an operator confirm the bill with this payment.
+            : entitlements.IsManagedByPlatform(subscription.TenantId) ? ReasonManagedByPlatform
             : expected is null ? ReasonAmountUnknown
             : !IsExactAmount(charge, expected.Value) ? ReasonAmountMismatch
             : await SubscriptionBilling.IsBlockedAsync(entitlements, tenant, ct) ? ReasonTenantBlocked

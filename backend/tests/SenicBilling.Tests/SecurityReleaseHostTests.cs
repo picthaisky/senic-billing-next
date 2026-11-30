@@ -4,15 +4,10 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using SenicBilling.Application.Interfaces;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Infrastructure.Auth;
 using SenicBilling.Infrastructure.Entitlements;
@@ -30,47 +25,10 @@ public class SecurityReleaseHostTests(PostgresServer server)
 {
     private static readonly Guid Owner = PlatformTenant.OwnerTenantId;
 
-    private sealed class App(string database, string? jwtKey, params (string Key, string Value)[] settings)
-        : WebApplicationFactory<Program>
-    {
-        public LogRecorder Log { get; } = new();
+    private static string NewKey() => TestApp.NewKey();
 
-        protected override void ConfigureWebHost(IWebHostBuilder builder)
-        {
-            builder.UseEnvironment("Production");
-            builder.UseSetting("ConnectionStrings:DefaultConnection", database);
-            if (jwtKey is not null) builder.UseSetting("JwtSettings:SecretKey", jwtKey);
-            foreach (var (key, value) in settings) builder.UseSetting(key, value);
-            builder.ConfigureLogging(l => l.AddProvider(Log));
-            builder.ConfigureServices(services =>
-            {
-                services.RemoveAll<IHostedService>(); // the workers would send mail and need MinIO
-                services.AddScoped<IPaymentService, FakePaymentGateway>(); // Omise is never called
-            });
-        }
-
-        public string Token(AppUser user, string? impersonatedBy = null)
-        {
-            using var scope = Services.CreateScope();
-            return scope.ServiceProvider.GetRequiredService<JwtTokenService>().GenerateToken(user, "T", impersonatedBy);
-        }
-
-        public async Task<HttpStatusCode> SendAsync(string? token, HttpMethod method, string path)
-        {
-            using var request = new HttpRequestMessage(method, path);
-            if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            if (method == HttpMethod.Post) request.Content = JsonContent.Create(new { });
-            return (await CreateClient().SendAsync(request)).StatusCode;
-        }
-    }
-
-    private static string NewKey() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
-
-    private static AppUser NewUser(Guid tenantId, string role, string? username = null) => new()
-    {
-        Id = Guid.NewGuid(), TenantId = tenantId, Username = username ?? "u" + Guid.NewGuid().ToString("N")[..8],
-        DisplayName = "User", Role = role, IsActive = true, PasswordHash = PasswordHasher.HashPassword("a-test-password")
-    };
+    private static AppUser NewUser(Guid tenantId, string role, string? username = null) =>
+        TestApp.NewUser(tenantId, role, username);
 
     [Fact]
     public async Task ReservedRoles_GiveNothing_OutsideTheOwnerTenant_InTheWholePipeline()
@@ -82,7 +40,7 @@ public class SecurityReleaseHostTests(PostgresServer server)
             db.Tenants.Add(new Tenant { Id = tenantId, CompanyName = "Shop", SubscriptionStatus = "Active" });
             await db.SaveChangesAsync();
         }
-        await using var app = new App(database, NewKey());
+        await using var app = new TestApp(database, NewKey());
 
         string[] platform = ["/api/superadmin/tenants", "/api/superadmin/billing/stats", "/api/superadmin/billing/payments-to-review", "/api/superadmin/plans"];
         string[] admin = ["/api/admin/users", "/api/admin/roles", "/api/tenant-users", "/api/audit-logs"];
@@ -147,7 +105,7 @@ public class SecurityReleaseHostTests(PostgresServer server)
             db.AppUsers.Add(user);
             await db.SaveChangesAsync();
         }
-        await using var app = new App(database, key);
+        await using var app = new TestApp(database, key);
 
         // Sign in and use the token: signing and validation use the same replacement key.
         var login = await app.CreateClient().PostAsJsonAsync("/api/auth/login", new { username = "operator1", password = "a-test-password" });
@@ -160,7 +118,7 @@ public class SecurityReleaseHostTests(PostgresServer server)
         if (!string.IsNullOrEmpty(key))
             Assert.Equal(HttpStatusCode.Unauthorized, await app.SendAsync(Resign(token, key), HttpMethod.Get, "/api/auth/me"));
         // Another process has another key.
-        await using var other = new App(database, key);
+        await using var other = new TestApp(database, key);
         Assert.Equal(HttpStatusCode.Unauthorized, await other.SendAsync(token, HttpMethod.Get, "/api/auth/me"));
 
         var critical = app.Log.Entries.Where(e => e.Level == LogLevel.Critical && e.Text.Contains("JWT_SECRET")).ToList();
@@ -182,13 +140,13 @@ public class SecurityReleaseHostTests(PostgresServer server)
         }
 
         string token;
-        await using (var app = new App(database, key))
+        await using (var app = new TestApp(database, key))
         {
             token = app.Token(user);
             Assert.Equal(HttpStatusCode.OK, await app.SendAsync(token, HttpMethod.Get, "/api/auth/me"));
             Assert.DoesNotContain(app.Log.Entries, e => e.Text.Contains("JWT_SECRET"));
         }
-        await using var restarted = new App(database, key);
+        await using var restarted = new TestApp(database, key);
         Assert.Equal(HttpStatusCode.OK, await restarted.SendAsync(token, HttpMethod.Get, "/api/auth/me"));
         Assert.Equal(HttpStatusCode.OK, await restarted.SendAsync(Resign(token, key), HttpMethod.Get, "/api/auth/me"));
     }
@@ -205,26 +163,26 @@ public class SecurityReleaseHostTests(PostgresServer server)
     {
         var database = await server.CreateDatabaseAsync();
 
-        async Task<HttpStatusCode> Login(App app, string password) =>
+        async Task<HttpStatusCode> Login(TestApp app, string password) =>
             (await app.CreateClient().PostAsJsonAsync("/api/auth/login", new { username = "admin", password })).StatusCode;
 
-        await using (var app = new App(database, NewKey()))
+        await using (var app = new TestApp(database, NewKey()))
         {
             Assert.Equal(HttpStatusCode.Unauthorized, await Login(app, "first-private-password"));
             Assert.Contains(app.Log.Entries, e => e.Level == LogLevel.Critical && e.Text.Contains(SeededOwnerAdmin.BootstrapPasswordKey));
         }
 
         // Compose sends an empty value when the optional variable is not set.
-        await using (var app = new App(database, NewKey(), (SeededOwnerAdmin.BootstrapPasswordKey, "")))
+        await using (var app = new TestApp(database, NewKey(), (SeededOwnerAdmin.BootstrapPasswordKey, "")))
             Assert.Equal(HttpStatusCode.Unauthorized, await Login(app, "first-private-password"));
 
-        await using (var app = new App(database, NewKey(), (SeededOwnerAdmin.BootstrapPasswordKey, "first-private-password")))
+        await using (var app = new TestApp(database, NewKey(), (SeededOwnerAdmin.BootstrapPasswordKey, "first-private-password")))
         {
             Assert.Equal(HttpStatusCode.OK, await Login(app, "first-private-password"));
             Assert.DoesNotContain(app.Log.Entries, e => e.Text.Contains("first-private-password"));
         }
 
-        await using (var app = new App(database, NewKey(), (SeededOwnerAdmin.BootstrapPasswordKey, "second-private-password")))
+        await using (var app = new TestApp(database, NewKey(), (SeededOwnerAdmin.BootstrapPasswordKey, "second-private-password")))
         {
             Assert.Equal(HttpStatusCode.Unauthorized, await Login(app, "second-private-password"));
             Assert.Equal(HttpStatusCode.OK, await Login(app, "first-private-password"));
@@ -256,7 +214,7 @@ public class SecurityReleaseHostTests(PostgresServer server)
                 Review("chrg_online", "amount_unknown", online.Id), Review("chrg_document", "document_missing", null));
             await db.SaveChangesAsync();
         }
-        await using var app = new App(database, NewKey());
+        await using var app = new TestApp(database, NewKey());
         var client = app.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", app.Token(NewUser(Owner, "Admin")));
 
@@ -288,7 +246,7 @@ public class SecurityReleaseHostTests(PostgresServer server)
     [Fact]
     public async Task TheWebhooks_AcceptUnusableBodies_WithoutALogin()
     {
-        await using var app = new App(await server.CreateDatabaseAsync(), NewKey());
+        await using var app = new TestApp(await server.CreateDatabaseAsync(), NewKey());
         foreach (var path in new[] { "/api/payments/webhook", "/api/subscriptions/webhook/omise" })
         {
             foreach (var body in new object[] { new { }, ChargeComplete(null), ChargeComplete("chrg_unknown") })

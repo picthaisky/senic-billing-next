@@ -70,7 +70,8 @@ public static class TenantImpersonationHelper
 
         await dbContext.SaveChangesAsync(ct);
 
-        // Without an explicit lifetime the token lives for JwtSettings:ExpiryMinutes (8 hours by default).
+        // The token carries the user's security stamp, so it also ends when that user changes.
+        // Without an explicit lifetime it lives for JwtSettings:ExpiryMinutes (8 hours by default).
         return new Issued(token, targetUser, now.Add(lifetime ?? TimeSpan.FromHours(8)));
     }
 }

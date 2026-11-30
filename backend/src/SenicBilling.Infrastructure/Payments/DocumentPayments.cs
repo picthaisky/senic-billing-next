@@ -1,4 +1,6 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using SenicBilling.Application.Interfaces;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Domain.Enums;
 using SenicBilling.Infrastructure.Data;
@@ -88,6 +90,74 @@ public static class DocumentPayments
             await transaction.CommitAsync(ct);
         return document;
     }
+
+    /// <param name="Save">False rolls back everything that was done under the lock.</param>
+    public readonly record struct Outcome<T>(bool Save, T Value);
+
+    public static Outcome<T> Save<T>(T value) => new(true, value);
+    public static Outcome<T> Refuse<T>(T value) => new(false, value);
+
+    private const int MaxAttempts = 3;
+
+    /// <summary>
+    /// Runs a manual payment or cancellation under the same lock as an online payment, in one
+    /// transaction: the document, its stock and its journal entries change together or not at all.
+    /// <paramref name="work"/> must read the document itself, after the lock, and decide again. It
+    /// can run more than once, so it must not send messages or keep anything it has read before.
+    /// </summary>
+    public static async Task<T> InLockAsync<T>(
+        SenicBillingDbContext db, Guid documentId, Func<Task<Outcome<T>>> work, CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await using var transaction = await SubscriptionBilling.BeginAsync(db, ct);
+                await LockAsync(db, documentId, ct);
+
+                var outcome = await work();
+                if (!outcome.Save)
+                    db.ChangeTracker.Clear(); // what it loaded or changed is not saved by a later step
+                else if (transaction is not null)
+                    await transaction.CommitAsync(ct);
+                return outcome.Value;
+            }
+            catch (Exception ex) when (attempt < MaxAttempts && ex is DbUpdateException or DbException)
+            {
+                // Another request took the same number or row. Everything was rolled back.
+                db.ChangeTracker.Clear();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Posts journal entries that are dated today. Returns a message when they cannot be posted
+    /// because today's accounting period is closed; the caller then saves nothing at all.
+    /// </summary>
+    public static async Task<string?> PostTodayAsync(
+        IAccountingService? accounting, Guid tenantId, Func<IAccountingService, Task> post, CancellationToken ct)
+    {
+        if (accounting is null) return null;
+        try
+        {
+            await post(accounting);
+            return null;
+        }
+        catch (InvalidOperationException)
+        {
+            var today = DateTime.UtcNow;
+            if (!await accounting.IsPeriodLockedAsync(tenantId, today, ct)) throw;
+            return $"งวดบัญชี {today.Month:D2}/{today.Year} ถูกปิดงวดแล้ว ไม่สามารถบันทึกบัญชีของรายการนี้ได้ ไม่มีการเปลี่ยนแปลง";
+        }
+    }
+
+    /// <summary>
+    /// For an answer of 409: the document was paid online while this cancellation was being made.
+    /// The user decided about an unpaid document, so they look at it again first.
+    /// </summary>
+    public const string PaidMeanwhileMessage =
+        "เอกสารนี้เพิ่งได้รับชำระเงิน จึงยังไม่ได้ยกเลิก กรุณาเปิดเอกสารอีกครั้งก่อนตัดสินใจ " +
+        "(This document has just been paid, so it was not cancelled. Open it again before you decide.)";
 
     /// <summary>The customer has opened the document. A later status, such as Paid, stays.</summary>
     public static void SetViewed(DocumentHeader document, DateTime utcNow)

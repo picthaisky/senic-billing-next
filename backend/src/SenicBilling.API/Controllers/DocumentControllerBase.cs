@@ -246,34 +246,44 @@ public abstract class DocumentControllerBase(
             return BadRequest(new ApiResponse<DocumentResponse>(false, "เอกสารประเภทนี้ไม่รองรับการบันทึกชำระเงิน", null));
 
         var tenantId = GetTenantId();
-        var doc = await dbContext.DocumentHeaders
-            .Include(d => d.Lines)
-            .FirstOrDefaultAsync(d => d.Id == id && d.TenantId == tenantId && d.DocumentType == TargetDocumentType, ct);
 
-        if (doc is null)
-            return NotFound(new ApiResponse<DocumentResponse>(false, "ไม่พบเอกสาร", null));
-
-        if (doc.Status == DocumentStatus.Cancelled)
-            return BadRequest(new ApiResponse<DocumentResponse>(false, "ไม่สามารถชำระเงินเอกสารที่ยกเลิกแล้ว", null));
-
-        if (doc.Status == DocumentStatus.Draft)
-            return BadRequest(new ApiResponse<DocumentResponse>(false, "กรุณาออกเอกสารก่อนบันทึกการรับชำระเงิน", null));
-
-        if (doc.Status == DocumentStatus.Paid)
-            return Ok(new ApiResponse<DocumentResponse>(true, "เอกสารถูกบันทึกชำระแล้ว", MapToResponse(doc)));
-
-        doc.Status = DocumentStatus.Paid;
-        doc.UpdatedAt = DateTime.UtcNow;
-        await dbContext.SaveChangesAsync(ct);
-
-        var accounting = HttpContext?.RequestServices?.GetService<IAccountingService>();
-        if (accounting is not null)
+        // Under the lock an online payment takes, so the two cannot both pay the document.
+        return await DocumentPayments.InLockAsync(dbContext, id, async () =>
         {
-            await accounting.PostPaymentAsync(doc, doc.GrandTotal, User?.Identity?.Name, ct);
-        }
+            var doc = await dbContext.DocumentHeaders
+                .Include(d => d.Lines)
+                .FirstOrDefaultAsync(d => d.Id == id && d.TenantId == tenantId && d.DocumentType == TargetDocumentType, ct);
 
-        return Ok(new ApiResponse<DocumentResponse>(true, "บันทึกการชำระเงินสำเร็จ", MapToResponse(doc)));
+            if (doc is null)
+                return Refuse(NotFound(new ApiResponse<DocumentResponse>(false, "ไม่พบเอกสาร", null)));
+
+            if (doc.Status == DocumentStatus.Cancelled)
+                return Refuse(BadRequest(new ApiResponse<DocumentResponse>(false, "ไม่สามารถชำระเงินเอกสารที่ยกเลิกแล้ว", null)));
+
+            if (doc.Status == DocumentStatus.Draft)
+                return Refuse(BadRequest(new ApiResponse<DocumentResponse>(false, "กรุณาออกเอกสารก่อนบันทึกการรับชำระเงิน", null)));
+
+            if (doc.Status == DocumentStatus.Paid)
+                return Refuse(Ok(new ApiResponse<DocumentResponse>(true, "เอกสารถูกบันทึกชำระแล้ว", MapToResponse(doc))));
+
+            doc.Status = DocumentStatus.Paid;
+            doc.UpdatedAt = DateTime.UtcNow;
+            await dbContext.SaveChangesAsync(ct);
+
+            var problem = await DocumentPayments.PostTodayAsync(
+                HttpContext?.RequestServices?.GetService<IAccountingService>(), tenantId,
+                accounting => accounting.PostPaymentAsync(doc, doc.GrandTotal, User?.Identity?.Name, ct), ct);
+            if (problem is not null)
+                return Refuse(BadRequest(new ApiResponse<DocumentResponse>(false, problem, null)));
+
+            return Save(Ok(new ApiResponse<DocumentResponse>(true, "บันทึกการชำระเงินสำเร็จ", MapToResponse(doc))));
+        }, ct);
     }
+
+    private static DocumentPayments.Outcome<ActionResult<ApiResponse<DocumentResponse>>> Save(ActionResult result) => new(true, result);
+
+    /// <summary>Answers without saving anything.</summary>
+    private static DocumentPayments.Outcome<ActionResult<ApiResponse<DocumentResponse>>> Refuse(ActionResult result) => new(false, result);
 
     /// <summary>Update a document (reconciles stock when stock-affecting)</summary>
     [HttpPut("{id:guid}")]
@@ -374,47 +384,60 @@ public abstract class DocumentControllerBase(
         Guid id, [FromBody] CancelDocumentRequest request, CancellationToken ct)
     {
         var tenantId = GetTenantId();
-        var doc = await dbContext.DocumentHeaders
-            .Include(d => d.Lines)
-            .FirstOrDefaultAsync(d => d.Id == id && d.TenantId == tenantId && d.DocumentType == TargetDocumentType, ct);
+        var statusBefore = await dbContext.DocumentHeaders.AsNoTracking()
+            .Where(d => d.Id == id && d.TenantId == tenantId && d.DocumentType == TargetDocumentType)
+            .Select(d => (DocumentStatus?)d.Status)
+            .FirstOrDefaultAsync(ct);
 
-        if (doc is null)
-            return NotFound(new ApiResponse<DocumentResponse>(false, "ไม่พบเอกสาร", null));
-
-        if (doc.Status == DocumentStatus.Cancelled)
-            return BadRequest(new ApiResponse<DocumentResponse>(false, "เอกสารนี้ถูกยกเลิกไปแล้ว", null));
-
-        var accountingPrecheck = HttpContext?.RequestServices?.GetService<IAccountingService>();
-        if (accountingPrecheck is not null &&
-            TargetDocumentType is not (DocumentType.Quotation or DocumentType.DeliveryNote) &&
-            await accountingPrecheck.IsPeriodLockedAsync(tenantId, doc.DocumentDate, ct))
+        // Under the lock an online payment takes, so the two cannot overlap.
+        return await DocumentPayments.InLockAsync(dbContext, id, async () =>
         {
-            return BadRequest(new ApiResponse<DocumentResponse>(
-                false,
-                $"งวดบัญชี {doc.DocumentDate.Month:D2}/{doc.DocumentDate.Year} ถูกปิดงวดแล้ว ไม่สามารถยกเลิกเอกสารในงวดนี้ได้",
-                null));
-        }
+            var doc = await dbContext.DocumentHeaders
+                .Include(d => d.Lines)
+                .FirstOrDefaultAsync(d => d.Id == id && d.TenantId == tenantId && d.DocumentType == TargetDocumentType, ct);
 
-        if (IsStockAffecting(TargetDocumentType))
-        {
-            await RestoreStockAsync(doc.Lines, tenantId, ct, doc.DocumentNumber);
-        }
+            if (doc is null)
+                return Refuse(NotFound(new ApiResponse<DocumentResponse>(false, "ไม่พบเอกสาร", null)));
 
-        doc.Status = DocumentStatus.Cancelled;
-        doc.CancellationReason = request.Reason;
-        doc.UpdatedAt = DateTime.UtcNow;
+            if (doc.Status == DocumentStatus.Cancelled)
+                return Refuse(BadRequest(new ApiResponse<DocumentResponse>(false, "เอกสารนี้ถูกยกเลิกไปแล้ว", null)));
 
-        await dbContext.SaveChangesAsync(ct);
+            if (doc.Status == DocumentStatus.Paid && statusBefore != DocumentStatus.Paid)
+                return Refuse(Conflict(new ApiResponse<DocumentResponse>(false, DocumentPayments.PaidMeanwhileMessage, null)));
 
-        var accounting = HttpContext?.RequestServices?.GetService<IAccountingService>();
-        if (accounting is not null)
-        {
+            var accounting = HttpContext?.RequestServices?.GetService<IAccountingService>();
+            if (accounting is not null &&
+                TargetDocumentType is not (DocumentType.Quotation or DocumentType.DeliveryNote) &&
+                await accounting.IsPeriodLockedAsync(tenantId, doc.DocumentDate, ct))
+            {
+                return Refuse(BadRequest(new ApiResponse<DocumentResponse>(
+                    false,
+                    $"งวดบัญชี {doc.DocumentDate.Month:D2}/{doc.DocumentDate.Year} ถูกปิดงวดแล้ว ไม่สามารถยกเลิกเอกสารในงวดนี้ได้",
+                    null)));
+            }
+
+            if (IsStockAffecting(TargetDocumentType))
+            {
+                await RestoreStockAsync(doc.Lines, tenantId, ct, doc.DocumentNumber);
+            }
+
+            doc.Status = DocumentStatus.Cancelled;
+            doc.CancellationReason = request.Reason;
+            doc.UpdatedAt = DateTime.UtcNow;
+
+            await dbContext.SaveChangesAsync(ct);
+
             var username = User.Identity?.Name;
-            await accounting.ReverseSourceEntriesAsync(tenantId, JournalSourceType.SalesDocument, doc.Id, request.Reason, username, ct);
-            await accounting.ReverseSourceEntriesAsync(tenantId, JournalSourceType.Payment, doc.Id, request.Reason, username, ct);
-        }
+            var problem = await DocumentPayments.PostTodayAsync(accounting, tenantId, async a =>
+            {
+                await a.ReverseSourceEntriesAsync(tenantId, JournalSourceType.SalesDocument, doc.Id, request.Reason, username, ct);
+                await a.ReverseSourceEntriesAsync(tenantId, JournalSourceType.Payment, doc.Id, request.Reason, username, ct);
+            }, ct);
+            if (problem is not null)
+                return Refuse(BadRequest(new ApiResponse<DocumentResponse>(false, problem, null)));
 
-        return Ok(new ApiResponse<DocumentResponse>(true, "ยกเลิกเอกสารสำเร็จ", MapToResponse(doc)));
+            return Save(Ok(new ApiResponse<DocumentResponse>(true, "ยกเลิกเอกสารสำเร็จ", MapToResponse(doc))));
+        }, ct);
     }
 
     /// <summary>1-Click Convert: convert a document to another type</summary>

@@ -10,7 +10,10 @@ namespace SenicBilling.Infrastructure.Payments;
 /// <summary>
 /// What every path that changes a tenant's plan has in common: free checkout, a confirmed online
 /// payment, and an operator's mark-paid. All of them lock the tenant and then the subscription,
-/// read both again, accept only a Pending subscription, and never lift a suspension.
+/// read both again, accept only a Pending subscription, and never lift a suspension. None of them
+/// runs for a tenant whose plan the platform decides (IEntitlementService.IsManagedByPlatform):
+/// it would change fields that no longer decide anything. An operator who assigns a plan locks the
+/// tenant too.
 /// </summary>
 public static class SubscriptionBilling
 {

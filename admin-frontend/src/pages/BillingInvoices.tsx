@@ -16,6 +16,8 @@ interface SaaSInvoiceRow {
   id: string;
   reference?: string | null;
   hasOpenReview?: boolean;
+  /** Its organization's plan is decided on the platform, so the bill cannot be confirmed here. */
+  managedByPlatform?: boolean;
   tenantName: string;
   tenantValidUntil?: string | null;
   planName: string;
@@ -395,7 +397,9 @@ export default function BillingInvoices() {
                   )}
                 </td>
                 <td className="py-4 px-6 text-right">
-                  {row.status === 'Pending' ? (
+                  {row.status === 'Pending' && row.managedByPlatform ? (
+                    <span className="text-xs text-slate-500">{t.invoices.managedBill}</span>
+                  ) : row.status === 'Pending' ? (
                     <button
                       type="button"
                       title={t.invoices.confirmOutsideTitle}

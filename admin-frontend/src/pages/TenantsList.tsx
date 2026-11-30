@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Search, Ban, CheckCircle, ExternalLink, Users, FileText, Plus, X } from 'lucide-react';
-import { saApiClient } from '../services/apiClient';
+import { apiMessage, saApiClient } from '../services/apiClient';
 import { useAdminLocale } from '../i18n/AdminLocaleContext';
+import DuplicateUsernames from '../components/DuplicateUsernames';
 
 interface TenantSummary {
   id: string;
@@ -13,7 +14,11 @@ interface TenantSummary {
   maxDocumentsPerMonth: number;
   userCount: number;
   documentsCreatedThisMonth: number;
-  subscriptionStatus: string;
+  subscriptionStatus?: string | null;
+  /** The platform decides this organization's plan and status. They can only be viewed here. */
+  managedByPlatform?: boolean;
+  /** For a managed organization only: why it may not work. */
+  blockedReason?: 'no_entitlement' | 'status' | 'ended' | null;
 }
 
 interface PlanOption {
@@ -40,6 +45,7 @@ export default function TenantsList() {
   const [loading, setLoading] = useState(true);
   const [impersonatingId, setImpersonatingId] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
+  const [managedByPlatform, setManagedByPlatform] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [createForm, setCreateForm] = useState({
@@ -62,6 +68,7 @@ export default function TenantsList() {
     return {
       tenants: tenantsRes.data?.success ? (tenantsRes.data.data as TenantSummary[]) : null,
       plans: plansRes.data?.success ? (plansRes.data.data as PlanOption[]) : null,
+      managedByPlatform: tenantsRes.data?.managedByPlatform === true,
     };
   }, [searchQuery]);
 
@@ -71,6 +78,7 @@ export default function TenantsList() {
       const result = await loadTenantsData();
       if (result.tenants) setTenants(result.tenants);
       if (result.plans) setPlans(result.plans);
+      setManagedByPlatform(result.managedByPlatform);
     } catch (error) {
       console.error('Failed to fetch tenants', error);
     } finally {
@@ -85,6 +93,7 @@ export default function TenantsList() {
         if (!active) return;
         if (result.tenants) setTenants(result.tenants);
         if (result.plans) setPlans(result.plans);
+        setManagedByPlatform(result.managedByPlatform);
       })
       .catch((error) => {
         console.error('Failed to fetch tenants', error);
@@ -97,23 +106,28 @@ export default function TenantsList() {
     };
   }, [loadTenantsData]);
 
-  const toggleStatus = async (id: string, currentStatus: string) => {
+  const toggleStatus = async (id: string, currentStatus?: string | null) => {
     try {
+      setNotice('');
       const action = currentStatus === 'Active' ? 'suspend' : 'activate';
       await saApiClient.post(`/superadmin/tenants/${id}/${action}`);
       fetchTenants();
     } catch (error) {
       console.error('Failed to toggle status', error);
+      setNotice(apiMessage(error, t.tenants.changeFailedNotice));
     }
   };
 
   const handleAssignPlan = async (tenantId: string, planId: string) => {
     if (!planId) return;
     try {
+      setNotice('');
       await saApiClient.put(`/superadmin/tenants/${tenantId}/plan`, { planId });
       fetchTenants();
     } catch (error) {
+      // For example, a suspended organization must be activated first.
       console.error('Failed to assign plan', error);
+      setNotice(apiMessage(error, t.tenants.changeFailedNotice));
     }
   };
 
@@ -179,7 +193,7 @@ export default function TenantsList() {
       });
     } catch (error) {
       console.error('Create tenant failed', error);
-      setNotice(t.tenants.createFailedNotice);
+      setNotice(apiMessage(error, t.tenants.createFailedNotice));
     } finally {
       setIsCreating(false);
     }
@@ -200,15 +214,25 @@ export default function TenantsList() {
               className="pl-10 pr-4 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 w-full sm:w-72 bg-white min-h-[44px]"
             />
           </div>
-          <button
-            type="button"
-            onClick={() => setShowCreateModal(true)}
-            className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-medium text-sm flex items-center gap-2 transition-colors shadow-sm"
-          >
-            <Plus size={18} /> {t.tenants.createBtn}
-          </button>
+          {!managedByPlatform && (
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(true)}
+              className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-medium text-sm flex items-center gap-2 transition-colors shadow-sm"
+            >
+              <Plus size={18} /> {t.tenants.createBtn}
+            </button>
+          )}
         </div>
       </div>
+
+      {managedByPlatform && (
+        <p role="note" className="p-3.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-sm">
+          {t.tenants.managedNotice}
+        </p>
+      )}
+
+      <DuplicateUsernames />
 
       {notice && (
         <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 text-sm">
@@ -238,19 +262,23 @@ export default function TenantsList() {
                     <p className="text-sm text-slate-500">{tenant.email || '-'}</p>
                   </td>
                   <td className="py-4 px-6">
-                    <select
-                      aria-label={t.tenants.selectPlanLabel}
-                      value={tenant.currentPlanId || ''}
-                      onChange={(e) => handleAssignPlan(tenant.id, e.target.value)}
-                      className="px-3 py-1.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-sm font-medium focus:outline-none"
-                    >
-                      <option value="">{tenant.currentPlan || t.tenants.selectPlanLabel}</option>
-                      {plans.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} (฿{Number(p.monthlyPrice || 0).toLocaleString(numLocale)})
-                        </option>
-                      ))}
-                    </select>
+                    {tenant.managedByPlatform ? (
+                      <span className="text-sm font-medium text-slate-800">{tenant.currentPlan || '—'}</span>
+                    ) : (
+                      <select
+                        aria-label={t.tenants.selectPlanLabel}
+                        value={tenant.currentPlanId || ''}
+                        onChange={(e) => handleAssignPlan(tenant.id, e.target.value)}
+                        className="px-3 py-1.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-sm font-medium focus:outline-none"
+                      >
+                        <option value="">{tenant.currentPlan || t.tenants.selectPlanLabel}</option>
+                        {plans.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} (฿{Number(p.monthlyPrice || 0).toLocaleString(numLocale)})
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </td>
                   <td className="py-4 px-6 min-w-[220px]">
                     <div className="space-y-2 text-xs">
@@ -289,7 +317,20 @@ export default function TenantsList() {
                     </div>
                   </td>
                   <td className="py-4 px-6">
-                    {tenant.subscriptionStatus === 'Active' ? (
+                    {tenant.managedByPlatform ? (
+                      <span
+                        className={`px-3 py-1 rounded-full text-sm font-medium flex items-center gap-1 w-max ${
+                          tenant.blockedReason ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'
+                        }`}
+                      >
+                        {tenant.blockedReason ? <Ban size={14} /> : <CheckCircle size={14} />}
+                        {tenant.blockedReason === 'no_entitlement'
+                          ? t.tenants.noEntitlement
+                          : tenant.blockedReason === 'ended'
+                            ? t.tenants.endedStatus(tenant.subscriptionStatus || '')
+                            : tenant.subscriptionStatus}
+                      </span>
+                    ) : tenant.subscriptionStatus === 'Active' ? (
                       <span className="px-3 py-1 bg-emerald-100 text-emerald-700 rounded-full text-sm font-medium flex items-center gap-1 w-max">
                         <CheckCircle size={14} /> Active
                       </span>
@@ -310,17 +351,19 @@ export default function TenantsList() {
                         <ExternalLink size={14} />
                         {impersonatingId === tenant.id ? t.tenants.impersonatingBtn : t.tenants.impersonateBtn}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => toggleStatus(tenant.id, tenant.subscriptionStatus)}
-                        className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                          tenant.subscriptionStatus === 'Active'
-                            ? 'bg-rose-50 text-rose-600 hover:bg-rose-100'
-                            : 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100'
-                        }`}
-                      >
-                        {tenant.subscriptionStatus === 'Active' ? t.tenants.suspendBtn : t.tenants.activateBtn}
-                      </button>
+                      {!tenant.managedByPlatform && (
+                        <button
+                          type="button"
+                          onClick={() => toggleStatus(tenant.id, tenant.subscriptionStatus)}
+                          className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                            tenant.subscriptionStatus === 'Active'
+                              ? 'bg-rose-50 text-rose-600 hover:bg-rose-100'
+                              : 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100'
+                          }`}
+                        >
+                          {tenant.subscriptionStatus === 'Active' ? t.tenants.suspendBtn : t.tenants.activateBtn}
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -428,6 +471,8 @@ export default function TenantsList() {
                   <input
                     type="text"
                     required
+                    minLength={3}
+                    maxLength={100}
                     value={createForm.adminUsername}
                     onChange={(e) => setCreateForm({ ...createForm, adminUsername: e.target.value })}
                     className="w-full px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -438,6 +483,8 @@ export default function TenantsList() {
                   <input
                     type="password"
                     required
+                    minLength={6}
+                    maxLength={200}
                     value={createForm.adminPassword}
                     onChange={(e) => setCreateForm({ ...createForm, adminPassword: e.target.value })}
                     className="w-full px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"

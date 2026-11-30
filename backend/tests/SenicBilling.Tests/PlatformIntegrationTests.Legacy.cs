@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.EntityFrameworkCore;
 using SenicBilling.API.PlatformIntegration;
+using SenicBilling.API.Services;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Infrastructure.Auth;
 using SenicBilling.Infrastructure.Data;
@@ -373,16 +374,22 @@ public partial class PlatformIntegrationTests
     [Fact]
     public async Task Legacy_ATenantOnboardedMoreThan30DaysAgo_ReportsNoEnd_InTheUpsertGetAndListAnswers()
     {
-        // The normal case: onboarding makes every tenant Active until now + 30 days and nothing
-        // ever acts on that date, so a month later the tenant still works with its date passed.
+        // The normal case: sign-up and the old console make a tenant Active until now + 30 days and
+        // nothing ever acts on that date, so a month later it still works with its date passed.
         await using var db = CreateDb();
-        db.SubscriptionPlans.Add(LegacyPlan("Free (ทดลองใช้งาน)", 2, 30, 0m, 0m));
+        var cheapest = LegacyPlan("Free (ทดลองใช้งาน)", 2, 30, 0m, 0m);
+        db.SubscriptionPlans.AddRange(cheapest, LegacyPlan("Starter SME", 5, 300));
         await db.SaveChangesAsync();
         var controller = CreateController(db);
-        var tenantId = Guid.NewGuid();
-        var created = OkValue<TenantStateDto>(
-            await controller.UpsertTenant(tenantId, NewTenantBody(), CancellationToken.None), StatusCodes.Status201Created);
-        Assert.NotNull(created.Legacy!.ValidUntil);
+        var onboarded = await TenantOnboardingHelper.ProvisionTenantAsync(
+            db, null, "Acme Co., Ltd.", null, null, null, null, null, "acme.owner", "secret-123", null, planId: null,
+            "test", "Test", null);
+        var tenantId = onboarded.Tenant!.Id;
+        var created = OkValue<TenantStateDto>(await controller.GetTenant(tenantId, CancellationToken.None));
+        Assert.Equal(CodeOf(cheapest), created.Legacy!.PlanCode); // unchanged: the cheapest active plan
+        Assert.InRange(created.Legacy.ValidUntil!.Value, DateTime.UtcNow.AddDays(29), DateTime.UtcNow.AddDays(31));
+        Assert.Equal(0, created.Legacy.ValidUntil.Value.Ticks % 10); // microseconds, as PostgreSQL stores it
+        Assert.Equal(DateTimeKind.Utc, created.Legacy.ValidUntil.Value.Kind);
 
         // 31 days later.
         var tenant = await db.Tenants.SingleAsync(t => t.Id == tenantId);
@@ -487,15 +494,13 @@ public partial class PlatformIntegrationTests
         var controller = CreateController(db);
         var tenantId = Guid.NewGuid();
 
-        // Created: the product's onboarding put it on the cheapest active plan, Active for 30 days.
+        // Created by the platform: Active, with no plan, no end date and no price of its own.
         var created = OkValue<TenantStateDto>(
             await controller.UpsertTenant(tenantId, NewTenantBody(), CancellationToken.None), StatusCodes.Status201Created);
         var legacy = Assert.IsType<LegacySubscriptionDto>(created.Legacy);
-        Assert.Equal(CodeOf(cheapest), legacy.PlanCode);
+        Assert.Equal("no-plan", legacy.PlanCode);
         Assert.Equal("Active", legacy.Status);
-        Assert.InRange(legacy.ValidUntil!.Value, DateTime.UtcNow.AddDays(29), DateTime.UtcNow.AddDays(31));
-        Assert.Equal(0, legacy.ValidUntil.Value.Ticks % 10); // microseconds, as PostgreSQL stores it
-        Assert.Equal(DateTimeKind.Utc, legacy.ValidUntil.Value.Kind);
+        Assert.Null(legacy.ValidUntil);
         Assert.Null(legacy.BillingCycle);
         Assert.Null(legacy.Price);
 

@@ -25,6 +25,20 @@ test('Login form ships no credentials and shows demo sign-in only when the API e
   assert.match(appSource, /\{demoLoginEnabled && \(/);
 });
 
+test('While the platform manages tenants, the console offers none of the changes the API refuses', () => {
+  const tenants = fs.readFileSync(path.join(adminSrc, 'pages', 'TenantsList.tsx'), 'utf8');
+  assert.match(tenants, /\{!managedByPlatform && \(\s*<button[\s\S]{0,120}setShowCreateModal\(true\)/);
+  assert.match(tenants, /\{tenant\.managedByPlatform \? \(\s*<span[^>]*>\{tenant\.currentPlan/);
+  assert.match(tenants, /\{!tenant\.managedByPlatform && \(\s*<button[\s\S]{0,120}toggleStatus/);
+
+  const bills = fs.readFileSync(path.join(adminSrc, 'pages', 'BillingInvoices.tsx'), 'utf8');
+  assert.match(bills, /row\.status === 'Pending' && row\.managedByPlatform \?/);
+
+  // The report of shared user names only reads.
+  const report = fs.readFileSync(path.join(adminSrc, 'components', 'DuplicateUsernames.tsx'), 'utf8');
+  assert.doesNotMatch(report, /\.(post|put|patch|delete)\(|<button|dangerouslySetInnerHTML/);
+});
+
 test('nginx refuses /internal/ before the /api/ proxy in both frontends', () => {
   for (const app of ['admin-frontend', 'frontend']) {
     const nginx = fs.readFileSync(path.resolve(adminRoot, '..', app, 'nginx.conf'), 'utf8');
@@ -64,6 +78,8 @@ test('Only the API decides who is a platform admin, and only Pending bills can b
   );
   const quoted = (text) => [...text.matchAll(/["'](\w+)["']/g)].map((m) => m[1]);
   const codes = new Set([...api.matchAll(/code = "(\w+)"/g)].map((m) => m[1]));
+  assert.match(api, /code = EntitlementMessages\.ManagedByPlatformCode/);
+  codes.add('tenant_managed_by_platform');
   const decisions = quoted(api.match(/ReviewDecisions =\s*\[([^\]]+)\]/)[1]);
   const dialogs = fs.readFileSync(path.join(adminSrc, 'components', 'BillingDialogs.tsx'), 'utf8');
   assert.deepEqual(quoted(dialogs.match(/REVIEW_DECISIONS = \[([^\]]+)\]/)[1]), decisions);

@@ -70,16 +70,29 @@ public class UserController(SenicBillingDbContext dbContext) : ControllerBase
             return NotFound(new ApiResponse<string>(false, "ไม่พบข้อมูลผู้ใช้งาน", null));
         }
 
-        if (!VerifyPassword(request.CurrentPassword, user.PasswordHash))
+        if (request.CurrentPassword is not { Length: <= PasswordRules.MaxSubmittedLength } ||
+            !VerifyPassword(request.CurrentPassword, user.PasswordHash))
         {
             return BadRequest(new ApiResponse<string>(false, "รหัสผ่านปัจจุบันไม่ถูกต้อง", null));
+        }
+
+        if (!PasswordRules.IsAcceptable(request.NewPassword))
+        {
+            return BadRequest(new ApiResponse<string>(false, PasswordRules.Message, null));
         }
 
         user.PasswordHash = HashPassword(request.NewPassword);
 
         await dbContext.SaveChangesAsync(ct);
 
-        return Ok(new ApiResponse<string>(true, "เปลี่ยนรหัสผ่านสำเร็จ", null));
+        // Every session has ended now, this one too. The user has just given the password, so this
+        // browser gets a new token. A support session never does: it must not become a real sign-in.
+        var tokens = HttpContext?.RequestServices?.GetService<JwtTokenService>();
+        var newToken = tokens is null || PlatformRoles.IsImpersonation(User)
+            ? null
+            : tokens.GenerateToken(user, User.FindFirst("tenantName")?.Value ?? string.Empty);
+
+        return Ok(new ApiResponse<string>(true, "เปลี่ยนรหัสผ่านสำเร็จ", newToken));
     }
 
     private Guid GetUserId() => User.GetUserId();

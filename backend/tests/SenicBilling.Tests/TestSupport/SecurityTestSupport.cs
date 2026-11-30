@@ -87,7 +87,19 @@ public sealed class FakeEmail : IEmailService
     public List<string> Links { get; } = [];
     public Func<Task>? WhileSending { get; set; }
 
-    public Task SendEmailAsync(string to, string subject, string body, CancellationToken ct = default) => Task.CompletedTask;
+    private readonly List<(string To, string Body)> _sent = [];
+
+    /// <summary>Other mail, such as password reset links.</summary>
+    public IReadOnlyList<(string To, string Body)> Sent
+    {
+        get { lock (_sent) return [.. _sent]; }
+    }
+
+    public Task SendEmailAsync(string to, string subject, string body, CancellationToken ct = default)
+    {
+        lock (_sent) _sent.Add((to, body));
+        return Task.CompletedTask;
+    }
     public Task SendDocumentLinkAsync(string to, string customerName, string documentNumber, string link, CancellationToken ct = default) => Task.CompletedTask;
 
     public async Task SendPaymentReminderAsync(

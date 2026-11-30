@@ -31,7 +31,8 @@ class SignalRClient {
 
     this.connection = new signalR.HubConnectionBuilder()
       .withUrl(hubUrl, {
-        accessTokenFactory: () => token
+        // Read again at every reconnect: after a password change this browser has a new token.
+        accessTokenFactory: () => useAuthStore.getState().token ?? ''
       })
       .withAutomaticReconnect([0, 2000, 10000, 30000]) // Retry intervals
       .configureLogging(signalR.LogLevel.Warning)

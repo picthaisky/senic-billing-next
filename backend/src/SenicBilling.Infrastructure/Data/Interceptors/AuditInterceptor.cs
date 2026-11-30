@@ -92,7 +92,7 @@ public class AuditInterceptor(IHttpContextAccessor httpContextAccessor) : SaveCh
         {
             if (prop.IsModified || entry.State == EntityState.Deleted)
             {
-                result[prop.Metadata.Name] = prop.OriginalValue;
+                result[prop.Metadata.Name] = AuditSecrets.Value(prop.Metadata.Name, prop.OriginalValue);
             }
         }
         return result;
@@ -105,7 +105,7 @@ public class AuditInterceptor(IHttpContextAccessor httpContextAccessor) : SaveCh
         {
             if (prop.IsModified || entry.State == EntityState.Added)
             {
-                result[prop.Metadata.Name] = prop.CurrentValue;
+                result[prop.Metadata.Name] = AuditSecrets.Value(prop.Metadata.Name, prop.CurrentValue);
             }
         }
         return result;

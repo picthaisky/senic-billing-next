@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '../../store/useAuthStore';
 import { apiClient } from '../../services/apiClient';
 import axios from 'axios';
+import { httpsLink } from '../../store/useSubscriptionStore';
 
 type AuthMode = 'login' | 'forgot' | 'reset' | 'signup';
 
@@ -31,6 +32,10 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
+  // Sign-up is offered until the server says it is closed. The server refuses it anyway when it is.
+  const [signup, setSignup] = useState<{ open: boolean; url: string | null }>({ open: true, url: null });
+  // Where a user whose organization may not work can manage the plan. Only set by a refused sign-in.
+  const [manageUrl, setManageUrl] = useState<string | null>(null);
   const navigate = useNavigate();
   const setAuth = useAuthStore((state) => state.setAuth);
 
@@ -62,11 +67,33 @@ export default function LoginPage() {
     };
   }, [navigate, setAuth, t]);
 
+  useEffect(() => {
+    let active = true;
+    apiClient
+      .get('/auth/config')
+      .then((res) => {
+        const config = res.data?.data;
+        if (active && config?.signupEnabled === false) {
+          setSignup({ open: false, url: httpsLink(config.signupUrl) });
+        }
+      })
+      .catch(() => {
+        // The page works without it.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const switchMode = (next: AuthMode) => {
     setError('');
     setNotice('');
+    setManageUrl(null);
     setMode(next);
   };
+
+  // Sign-up closed while its form was open: back to sign-in, where the page says so.
+  const shownMode: AuthMode = mode === 'signup' && !signup.open ? 'login' : mode;
 
   const extractAxiosError = (err: unknown, fallback: string) => {
     if (axios.isAxiosError(err)) {
@@ -79,6 +106,7 @@ export default function LoginPage() {
     e.preventDefault();
     setError('');
     setNotice('');
+    setManageUrl(null);
     setLoading(true);
 
     try {
@@ -98,6 +126,9 @@ export default function LoginPage() {
       navigate('/');
     } catch (err: unknown) {
       setError(extractAxiosError(err, t('auth.invalidCredentials')));
+      if (axios.isAxiosError(err) && err.response?.data?.code === 'subscription_inactive') {
+        setManageUrl(httpsLink(err.response.data.manageUrl));
+      }
     } finally {
       setLoading(false);
     }
@@ -182,27 +213,34 @@ export default function LoginPage() {
       setAuth(token, user);
       navigate('/dashboard', { replace: true });
     } catch (err: unknown) {
-      setError(extractAxiosError(err, t('auth.invalidPayload')));
+      // Closed by its own setting, or because new organizations are created on the platform.
+      const code = axios.isAxiosError(err) ? err.response?.data?.code : null;
+      if (axios.isAxiosError(err) && (code === 'signup_closed' || code === 'tenant_managed_by_platform')) {
+        setSignup({ open: false, url: httpsLink(err.response?.data?.signupUrl) });
+        setNotice(t('auth.signupClosed'));
+      } else {
+        setError(extractAxiosError(err, t('auth.invalidPayload')));
+      }
     } finally {
       setLoading(false);
     }
   };
 
   const subtitleText =
-    mode === 'forgot'
+    shownMode === 'forgot'
       ? t('auth.forgotSubtitle')
-      : mode === 'reset'
+      : shownMode === 'reset'
         ? t('auth.resetSubtitle')
-        : mode === 'signup'
+        : shownMode === 'signup'
           ? t('auth.signupSubtitle')
           : t('auth.subtitle');
 
   const submitHandler =
-    mode === 'forgot'
+    shownMode === 'forgot'
       ? handleForgotSubmit
-      : mode === 'reset'
+      : shownMode === 'reset'
         ? handleResetSubmit
-        : mode === 'signup'
+        : shownMode === 'signup'
           ? handleSignupSubmit
           : handleLogin;
 
@@ -224,8 +262,18 @@ export default function LoginPage() {
 
         <form onSubmit={submitHandler} className="flex flex-col gap-[16px]">
           {error && (
-            <div className="p-3 text-sm text-red-600 bg-red-50 rounded-xl border border-red-100">
-              {error}
+            <div role="alert" className="p-3 text-sm text-red-600 bg-red-50 rounded-xl border border-red-100">
+              <p>{error}</p>
+              {manageUrl && (
+                <a
+                  href={manageUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-2 inline-block font-medium underline"
+                >
+                  {t('subscription.manageLink')}
+                </a>
+              )}
             </div>
           )}
 
@@ -235,7 +283,7 @@ export default function LoginPage() {
             </div>
           )}
 
-          {mode === 'login' && (
+          {shownMode === 'login' && (
             <>
               <div>
                 <label className="layout-form-label-tight block font-medium text-[13px] text-[var(--color-text-secondary)]">
@@ -283,18 +331,30 @@ export default function LoginPage() {
               </button>
 
               <div className="text-center pt-1">
-                <button
-                  type="button"
-                  onClick={() => switchMode('signup')}
-                  className="text-sm font-medium text-[var(--color-primary)] hover:underline"
-                >
-                  {t('auth.signupLink')}
-                </button>
+                {signup.open ? (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('signup')}
+                    className="text-sm font-medium text-[var(--color-primary)] hover:underline"
+                  >
+                    {t('auth.signupLink')}
+                  </button>
+                ) : signup.url ? (
+                  <a
+                    href={signup.url}
+                    rel="noopener noreferrer"
+                    className="text-sm font-medium text-[var(--color-primary)] hover:underline"
+                  >
+                    {t('auth.signupLink')}
+                  </a>
+                ) : (
+                  <p className="text-sm text-[var(--color-text-muted)]">{t('auth.signupClosed')}</p>
+                )}
               </div>
             </>
           )}
 
-          {mode === 'forgot' && (
+          {shownMode === 'forgot' && (
             <>
               <div>
                 <label className="layout-form-label-tight block font-medium text-[13px] text-[var(--color-text-secondary)]">
@@ -330,7 +390,7 @@ export default function LoginPage() {
             </>
           )}
 
-          {mode === 'reset' && (
+          {shownMode === 'reset' && (
             <>
               <div>
                 <label className="layout-form-label-tight block font-medium text-[13px] text-[var(--color-text-secondary)]">
@@ -380,7 +440,7 @@ export default function LoginPage() {
             </>
           )}
 
-          {mode === 'signup' && (
+          {shownMode === 'signup' && (
             <>
               <div>
                 <label className="layout-form-label-tight block font-medium text-[13px] text-[var(--color-text-secondary)]">

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using SenicBilling.API.Extensions;
 using SenicBilling.Application.Interfaces;
 using SenicBilling.Application.Services;
@@ -11,8 +12,41 @@ using SenicBilling.Infrastructure.Entitlements;
 using SenicBilling.Infrastructure.Payments;
 using System.Security.Claims;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace SenicBilling.API.Controllers;
+
+/// <summary>A null limit means unlimited. It is always in the answer, so it cannot be mistaken for "not known".</summary>
+public sealed record SubscriptionUsageDto(
+    int CurrentMonthDocuments,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] int? MaxDocumentsPerMonth,
+    int CurrentUsers,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] int? MaxUsers);
+
+/// <summary>The platform's entitlement, as the tenant's users see it.</summary>
+/// <param name="Exists">False when the platform has not sent one. The tenant may not work then.</param>
+/// <param name="Status">Trial, Active, PastDue, Suspended, Cancelled or Expired; null without an entitlement.</param>
+/// <param name="BlockedReason">Why the tenant may not work (see <see cref="EntitlementState"/>); null when it may.</param>
+/// <param name="ValidUntil">The end of the paid or trial period.</param>
+/// <param name="BlockAfter">The tenant stops working after this moment, whatever the status says.</param>
+public sealed record SubscriptionEntitlementDto(
+    bool Exists,
+    bool MayWork,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? PlanName,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Status,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? BlockedReason,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateTime? ValidUntil,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateTime? BlockAfter)
+{
+    public static SubscriptionEntitlementDto From(EntitlementState state) => new(
+        state.BlockedReason != EntitlementState.ReasonMissing,
+        state.Access.MayWork,
+        string.IsNullOrWhiteSpace(state.Access.PlanName) ? null : state.Access.PlanName,
+        state.Status,
+        state.BlockedReason,
+        state.ValidUntil,
+        state.BlockAfter);
+}
 
 public class CheckoutRequest
 {
@@ -54,6 +88,16 @@ public class TenantSubscriptionController : ControllerBase
     [Authorize]
     public async Task<IActionResult> GetAvailablePlans(CancellationToken ct)
     {
+        // These plans and prices are not what the tenant has or can buy any more.
+        if (User.TryGetTenantId(out var tenantId) && Entitlements.IsManagedByPlatform(tenantId))
+            return Ok(new
+            {
+                success = true,
+                managedByPlatform = true,
+                manageUrl = PlatformOptions.ManageLink,
+                data = Array.Empty<SubscriptionPlan>()
+            });
+
         var plans = await _dbContext.SubscriptionPlans
             .Where(p => p.IsActive)
             .OrderBy(p => p.MonthlyPrice)
@@ -75,16 +119,32 @@ public class TenantSubscriptionController : ControllerBase
 
         if (tenant == null) return NotFound("Tenant not found");
 
-        var now = DateTime.UtcNow;
-        var currentMonthDocuments = await _dbContext.DocumentHeaders
-            .CountAsync(d =>
-                d.TenantId == tenantId &&
-                d.Status != DocumentStatus.Cancelled &&
-                d.CreatedAt.Year == now.Year &&
-                d.CreatedAt.Month == now.Month, ct);
+        // Counted exactly as the limits count them.
+        var currentMonthDocuments = await Entitlements.CountDocumentsThisMonthAsync(tenantId, ct);
+        var currentUsers = await Entitlements.CountActiveUsersAsync(tenantId, ct);
 
-        var currentUsers = await _dbContext.AppUsers
-            .CountAsync(u => u.TenantId == tenantId && u.IsActive, ct);
+        if (Entitlements.IsManagedByPlatform(tenantId))
+        {
+            // Only the entitlement counts. Nothing here comes from the tenant's own plan fields.
+            var state = await Entitlements.GetStateAsync(tenantId, ct);
+            return Ok(new
+            {
+                success = true,
+                data = new
+                {
+                    tenantId = tenant.Id,
+                    companyName = tenant.CompanyName,
+                    managedByPlatform = true,
+                    manageUrl = PlatformOptions.ManageLink,
+                    entitlement = SubscriptionEntitlementDto.From(state),
+                    subscriptionStatus = state.Status,
+                    subscriptionValidUntil = state.ValidUntil,
+                    usage = new SubscriptionUsageDto(
+                        currentMonthDocuments, state.Access.MaxDocumentsPerMonth, currentUsers, state.Access.MaxUsers),
+                    availablePlans = Array.Empty<SubscriptionPlan>()
+                }
+            });
+        }
 
         var availablePlans = await _dbContext.SubscriptionPlans
             .Where(p => p.IsActive)
@@ -112,13 +172,10 @@ public class TenantSubscriptionController : ControllerBase
                         tenant.CurrentPlan.Features
                     }
                     : null,
-                usage = new
-                {
-                    currentMonthDocuments,
-                    maxDocumentsPerMonth = tenant.CurrentPlan?.MaxDocumentsPerMonth ?? 2000,
-                    currentUsers,
-                    maxUsers = tenant.CurrentPlan?.MaxUsers ?? 20
-                },
+                // A tenant without a plan has no limits.
+                usage = new SubscriptionUsageDto(
+                    currentMonthDocuments, tenant.CurrentPlan?.MaxDocumentsPerMonth,
+                    currentUsers, tenant.CurrentPlan?.MaxUsers),
                 availablePlans
             }
         });
@@ -130,6 +187,17 @@ public class TenantSubscriptionController : ControllerBase
     {
         if (!User.TryGetTenantId(out var tenantId))
             return Unauthorized();
+
+        // A plan bought here would change nothing for this tenant. Refused before anything is
+        // charged or saved, whatever the plan costs and however it would be paid.
+        if (Entitlements.IsManagedByPlatform(tenantId))
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                code = EntitlementMessages.ManagedByPlatformCode,
+                message = EntitlementMessages.PlanManagedByPlatform,
+                manageUrl = PlatformOptions.ManageLink
+            });
 
         var tenant = await _dbContext.Tenants.FirstOrDefaultAsync(t => t.Id == tenantId, ct);
         if (tenant == null) return NotFound("Tenant not found");
@@ -398,9 +466,14 @@ public class TenantSubscriptionController : ControllerBase
             planId = sub.PlanId,
             planName = sub.Plan?.Name,
             billingCycle = sub.BillingCycle,
-            validUntil = sub.Tenant?.SubscriptionValidUntil
+            validUntil = Entitlements.IsManagedByPlatform(tenantId)
+                ? (await Entitlements.GetStateAsync(tenantId, ct)).ValidUntil
+                : sub.Tenant?.SubscriptionValidUntil
         });
     }
+
+    private PlatformIntegrationOptions PlatformOptions =>
+        HttpContext?.RequestServices?.GetService<IOptions<PlatformIntegrationOptions>>()?.Value ?? new PlatformIntegrationOptions();
 
     private Task<TenantSubscription?> FindSubscriptionAsync(Guid subscriptionId, Guid tenantId, CancellationToken ct) =>
         _dbContext.TenantSubscriptions

@@ -129,7 +129,10 @@ public sealed class SeededOwnerAdmin(string initialPasswordHash)
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var changed = await db.AppUsers.IgnoreQueryFilters()
             .Where(u => u.Id == UserId && u.PasswordHash == initialPasswordHash)
-            .ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, newHash), ct);
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(u => u.PasswordHash, newHash)
+                // This update does not go through SaveChanges, so it ends the sessions itself.
+                .SetProperty(u => u.SecurityStamp, Guid.NewGuid()), ct);
         if (changed == 0) return false;
 
         db.AuditLogs.Add(audit);

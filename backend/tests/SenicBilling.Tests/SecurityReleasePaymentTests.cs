@@ -358,7 +358,9 @@ public partial class SecurityReleasePaymentTests
         Assert.Equal(403, StatusOf(await controller.Checkout(new CheckoutRequest { PlanId = shop.FreePlan }, default)));
         Assert.Equal(200, StatusOf(await controller.OmiseWebhook(ChargeComplete(Charge))));
         await AssertNothingChangedAsync(db, shop);
-        Assert.Equal("tenant_blocked", (await db.GatewayChargeRecords.SingleAsync()).ReviewReason);
+        // Not "tenant_blocked": a payment with that reason could still be used to confirm the bill,
+        // which would change the old plan fields.
+        Assert.Equal("managed_by_platform", (await db.GatewayChargeRecords.SingleAsync()).ReviewReason);
 
         // With enforcement off the entitlement has no effect, as before.
         Assert.Equal(200, StatusOf(await Subscriptions(db, gateway, shop.TenantId).Checkout(new CheckoutRequest { PlanId = shop.FreePlan }, default)));

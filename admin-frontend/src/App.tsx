@@ -7,7 +7,7 @@ import PackagesList from './pages/PackagesList';
 import BillingInvoices from './pages/BillingInvoices';
 import AnnouncementsPage from './pages/AnnouncementsPage';
 import Sidebar from './components/Sidebar';
-import { saApiClient } from './services/apiClient';
+import { apiMessage, saApiClient } from './services/apiClient';
 import { useAdminLocale } from './i18n/AdminLocaleContext';
 
 interface AuthMeUser {
@@ -117,8 +117,9 @@ function App() {
       } else {
         setError(t.login.invalidResponse);
       }
-    } catch {
-      setError(t.login.loginFailed);
+    } catch (err) {
+      // For example, how long to wait after too many attempts.
+      setError(apiMessage(err, t.login.loginFailed));
     } finally {
       setLoading(false);
     }

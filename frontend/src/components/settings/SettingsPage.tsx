@@ -9,6 +9,7 @@ import TenantBackupCard from './TenantBackupCard';
 import SettingsPwaCard from './SettingsPwaCard';
 import { apiClient } from '../../services/apiClient';
 import { getApiErrorMessage } from '../../utils/errorUtils';
+import { EntitlementSummary, QuotaMeter, type EntitlementData } from '../subscription/SubscriptionSummary';
 
 interface SubscriptionData {
   subscriptionStatus: string;
@@ -22,11 +23,16 @@ interface SubscriptionData {
     maxDocumentsPerMonth: number;
     features?: string;
   } | null;
+  /** True while the platform decides the plan. Nothing can be bought here then. */
+  managedByPlatform?: boolean;
+  manageUrl?: string | null;
+  entitlement?: EntitlementData | null;
+  /** A limit of null means unlimited. */
   usage: {
     currentMonthDocuments: number;
-    maxDocumentsPerMonth: number;
+    maxDocumentsPerMonth: number | null;
     currentUsers: number;
-    maxUsers: number;
+    maxUsers: number | null;
   };
   availablePlans: Array<{
     id: string;
@@ -215,6 +221,13 @@ export default function SettingsPage() {
       }
     } catch (err) {
       alert(getApiErrorMessage(err, t('settings.upgradePlanError')));
+      // The plan moved to the platform while this page was open: show what counts now.
+      const code = (err as { response?: { data?: { code?: unknown } } })?.response?.data?.code;
+      if (code === 'tenant_managed_by_platform') {
+        setCheckoutPlan(null);
+        setCheckoutPending(null);
+        await fetchSubscription();
+      }
     } finally {
       setIsUpgradingPlan(null);
     }
@@ -472,61 +485,40 @@ export default function SettingsPage() {
                 {t('settings.subscriptionSubtitle')}
               </p>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="badge badge-success">
-                {subscription.currentPlan?.name || 'Pro Business'}
-              </span>
-              {subscription.subscriptionValidUntil && (
-                <span className="text-xs text-[var(--color-text-muted)]">
-                  {t('settings.validUntil', { date: new Date(subscription.subscriptionValidUntil).toLocaleDateString(i18n.language === 'en' ? 'en-GB' : 'th-TH') })}
+            {!subscription.managedByPlatform && (
+              <div className="flex items-center gap-2">
+                <span className={`badge ${subscription.currentPlan ? 'badge-success' : 'badge-neutral'}`}>
+                  {subscription.currentPlan?.name || t('subscription.noPlan')}
                 </span>
-              )}
-            </div>
+                {subscription.subscriptionValidUntil && (
+                  <span className="text-xs text-[var(--color-text-muted)]">
+                    {t('settings.validUntil', { date: new Date(subscription.subscriptionValidUntil).toLocaleDateString(i18n.language === 'en' ? 'en-GB' : 'th-TH') })}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
+
+          {subscription.managedByPlatform && subscription.entitlement && (
+            <EntitlementSummary entitlement={subscription.entitlement} manageUrl={subscription.manageUrl} />
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="p-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-secondary)]">
-              <div className="flex justify-between text-sm font-medium mb-2">
-                <span>{t('settings.quotaDocsLabel')}</span>
-                <span className="font-bold text-[var(--color-primary)]">
-                  {subscription.usage.currentMonthDocuments} / {subscription.usage.maxDocumentsPerMonth.toLocaleString(i18n.language === 'en' ? 'en-US' : 'th-TH')} {t('settings.quotaDocsUnit')}
-                </span>
-              </div>
-              <div className="w-full h-2.5 bg-[var(--color-border)] rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-[var(--color-primary)] rounded-full transition-all"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      (subscription.usage.currentMonthDocuments / Math.max(1, subscription.usage.maxDocumentsPerMonth)) * 100
-                    )}%`,
-                  }}
-                />
-              </div>
-            </div>
-
-            <div className="p-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-secondary)]">
-              <div className="flex justify-between text-sm font-medium mb-2">
-                <span>{t('settings.quotaUsersLabel')}</span>
-                <span className="font-bold text-[var(--color-primary)]">
-                  {subscription.usage.currentUsers} / {subscription.usage.maxUsers.toLocaleString(i18n.language === 'en' ? 'en-US' : 'th-TH')} {t('settings.quotaUsersUnit')}
-                </span>
-              </div>
-              <div className="w-full h-2.5 bg-[var(--color-border)] rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-[var(--color-primary)] rounded-full transition-all"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      (subscription.usage.currentUsers / Math.max(1, subscription.usage.maxUsers)) * 100
-                    )}%`,
-                  }}
-                />
-              </div>
-            </div>
+            <QuotaMeter
+              label={t('settings.quotaDocsLabel')}
+              unit={t('settings.quotaDocsUnit')}
+              used={subscription.usage.currentMonthDocuments}
+              max={subscription.usage.maxDocumentsPerMonth}
+            />
+            <QuotaMeter
+              label={t('settings.quotaUsersLabel')}
+              unit={t('settings.quotaUsersUnit')}
+              used={subscription.usage.currentUsers}
+              max={subscription.usage.maxUsers}
+            />
           </div>
 
-          {subscription.availablePlans?.length > 0 && (
+          {!subscription.managedByPlatform && subscription.availablePlans?.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
               {subscription.availablePlans.map((plan) => {
                 const isCurrent = subscription.currentPlan?.id === plan.id;

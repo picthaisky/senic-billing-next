@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Infrastructure.Data;
+using SenicBilling.Infrastructure.Entitlements;
 
 namespace SenicBilling.API.Controllers.SuperAdmin;
 
@@ -22,7 +23,9 @@ public class SaPlansController(SenicBillingDbContext dbContext) : ControllerBase
             .OrderBy(p => p.MonthlyPrice)
             .ToListAsync(ct);
 
-        return Ok(new { success = true, data = plans });
+        // While entitlements are enforced, these plans decide nothing. The console says so.
+        var managedByPlatform = EntitlementService.Resolve(HttpContext?.RequestServices, dbContext).SnapshotMode;
+        return Ok(new { success = true, data = plans, managedByPlatform });
     }
 
     [HttpPost]

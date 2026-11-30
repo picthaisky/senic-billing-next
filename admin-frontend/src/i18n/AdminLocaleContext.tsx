@@ -36,6 +36,7 @@ export interface AdminTranslations {
     totalUsersChange: string;
     mrrLabel: string;
     mrrChange: string;
+    mrrOnPlatform: string;
     systemStatusLabel: string;
     recentTxTitle: string;
     colTenant: string;
@@ -83,8 +84,22 @@ export interface AdminTranslations {
     cancelBtn: string;
     createSuccessNotice: (name: string) => string;
     createFailedNotice: string;
+    changeFailedNotice: string;
+    managedNotice: string;
+    noEntitlement: string;
+    endedStatus: (status: string) => string;
+  };
+  duplicates: {
+    title: (count: number) => string;
+    help: string;
+    truncated: string;
+    active: string;
+    inactive: string;
+    lastLogin: (date: string) => string;
+    failed: string;
   };
   packages: {
+    managedNotice: string;
     title: string;
     subtitle: string;
     createBtn: string;
@@ -127,6 +142,7 @@ export interface AdminTranslations {
     confirmPaidBtn: string;
     updatingBtn: string;
     paidDone: string;
+    managedBill: string;
     markPaidFailed: string;
     /** Texts for the error codes of the API. */
     errors: Record<string, string>;
@@ -248,6 +264,7 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
       totalUsersChange: 'ทุกองค์กรรวมกัน',
       mrrLabel: 'รายได้รายเดือน (MRR)',
       mrrChange: 'จากแพ็กเกจที่เปิดใช้งาน',
+      mrrOnPlatform: 'ดูรายได้บนระบบกลาง',
       systemStatusLabel: 'สถานะระบบ (System Status)',
       recentTxTitle: 'ประวัติการสมัครและต่ออายุแพ็กเกจล่าสุด (Recent SaaS Subscriptions)',
       colTenant: 'องค์กร (Tenant)',
@@ -295,8 +312,22 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
       cancelBtn: 'ยกเลิก',
       createSuccessNotice: (name) => `สร้างองค์กร "${name}" พร้อมคลังหลักและผังบัญชีเริ่มต้นสำเร็จ`,
       createFailedNotice: 'ไม่สามารถสร้างองค์กรได้ กรุณาตรวจสอบข้อมูลและลองอีกครั้ง',
+      changeFailedNotice: 'เปลี่ยนแปลงไม่สำเร็จ กรุณาลองอีกครั้ง',
+      managedNotice: 'องค์กร แพ็กเกจ และสถานะจัดการบนระบบกลาง หน้านี้แสดงสิทธิ์ใช้งานจริงที่ได้รับจากระบบกลาง และใช้ดูข้อมูลได้อย่างเดียว',
+      noEntitlement: 'ยังไม่ได้รับสิทธิ์ใช้งาน',
+      endedStatus: (status) => `${status} (หมดเวลาใช้งานแล้ว)`,
+    },
+    duplicates: {
+      title: (count) => `ชื่อผู้ใช้ที่ซ้ำกัน ${count} ชื่อ`,
+      help: 'บัญชีเหล่านี้ใช้ชื่อซ้ำกันมาก่อนที่ระบบจะกำหนดให้ชื่อไม่ซ้ำ ถ้ารหัสผ่านไม่เหมือนกันก็ยังเข้าสู่ระบบได้ แต่ขอลิงก์ตั้งรหัสผ่านใหม่ด้วยชื่อที่ซ้ำไม่ได้ กรุณาตกลงกับแต่ละองค์กรก่อนแก้ไข ระบบไม่เปลี่ยนชื่อให้เอง',
+      truncated: 'แสดงเพียงบางส่วน กรุณาใช้คำสั่งในคู่มือเพื่อดูรายการทั้งหมด',
+      active: 'ใช้งานอยู่',
+      inactive: 'ปิดใช้งาน',
+      lastLogin: (date) => `เข้าสู่ระบบล่าสุด ${date}`,
+      failed: 'ตรวจสอบชื่อผู้ใช้ที่ซ้ำกันไม่สำเร็จ กรุณาโหลดหน้านี้ใหม่',
     },
     packages: {
+      managedNotice: 'แพ็กเกจในหน้านี้ไม่มีผลต่อองค์กรที่จัดการบนระบบกลาง กรุณาจัดการแพ็กเกจบนระบบกลาง',
       title: 'แพ็กเกจราคา (Subscription Plans)',
       subtitle: 'จัดการแพ็กเกจและข้อจำกัด Quota ของแต่ละระดับ',
       createBtn: 'เพิ่มแพ็กเกจใหม่',
@@ -339,8 +370,10 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
       confirmPaidBtn: 'ยืนยันชำระเงิน',
       updatingBtn: 'กำลังบันทึก...',
       paidDone: 'ชำระแล้ว',
+      managedBill: 'จัดการบนระบบกลาง',
       markPaidFailed: 'ไม่สามารถอัปเดตสถานะการชำระเงินได้',
       errors: {
+        tenant_managed_by_platform: 'แพ็กเกจขององค์กรนี้จัดการบนระบบกลาง จึงยืนยันบิลที่นี่ไม่ได้ กรุณาบันทึกการชำระเงินบนระบบกลางหรือคืนเงิน',
         tenant_blocked: 'องค์กรนี้ถูกระงับหรือปิดใช้งานอยู่ กรุณาเปิดใช้งานองค์กรก่อนยืนยันการชำระเงิน',
         not_pending: 'บิลนี้ไม่ได้รอชำระแล้ว จึงยืนยันไม่ได้',
         review_not_matched: 'เงินรายการนี้ไม่ได้รอตรวจสอบแล้ว หรือไม่ใช่ของบิลนี้ กรุณาโหลดหน้านี้ใหม่',
@@ -402,6 +435,7 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
         amount_mismatch: 'ยอดเงินหรือสกุลเงินไม่ตรง',
         refunded: 'มีการคืนเงินใน Omise แล้ว',
         tenant_blocked: 'องค์กรถูกระงับหรือปิดใช้งาน',
+        managed_by_platform: 'แพ็กเกจจัดการบนระบบกลางแล้ว กรุณาบันทึกเงินรายการนี้บนระบบกลางหรือคืนเงิน',
         charge_id_not_unique: 'พบรหัส Omise นี้มากกว่าหนึ่งรายการ',
         document_missing: 'ไม่พบเอกสาร',
         document_already_paid: 'เอกสารชำระแล้วด้วยวิธีอื่น',
@@ -481,6 +515,7 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
       totalUsersChange: 'Across all tenants',
       mrrLabel: 'Monthly Recurring Revenue (MRR)',
       mrrChange: 'From active subscriptions',
+      mrrOnPlatform: 'See the platform for income',
       systemStatusLabel: 'System Status',
       recentTxTitle: 'Recent SaaS Subscriptions',
       colTenant: 'Organization (Tenant)',
@@ -528,8 +563,22 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
       cancelBtn: 'Cancel',
       createSuccessNotice: (name) => `Provisioned "${name}" with default warehouse & chart of accounts.`,
       createFailedNotice: 'Failed to create tenant organization. Please check the fields and try again.',
+      changeFailedNotice: 'The change was not saved. Please try again.',
+      managedNotice: 'Organizations, plans and statuses are managed on the platform. This page shows what the platform allows each organization now, and it can only be viewed.',
+      noEntitlement: 'No entitlement received',
+      endedStatus: (status) => `${status} (time has run out)`,
+    },
+    duplicates: {
+      title: (count) => `${count} user name(s) used by more than one account`,
+      help: 'These accounts are from before user names had to be unique. They can still sign in if their passwords differ, but the shared name cannot be used to get a password reset link. Agree each change with the organizations first. Nothing is renamed automatically.',
+      truncated: 'Only part of the list is shown. Use the query in the operator guide to see all of it.',
+      active: 'active',
+      inactive: 'inactive',
+      lastLogin: (date) => `last sign-in ${date}`,
+      failed: 'Shared user names could not be checked. Please reload this page.',
     },
     packages: {
+      managedNotice: 'The plans on this page have no effect on organizations that the platform manages. Manage their plans on the platform.',
       title: 'Subscription Plans',
       subtitle: 'Manage subscription pricing tiers and monthly quota limits',
       createBtn: 'Add New Plan',
@@ -572,8 +621,10 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
       confirmPaidBtn: 'Confirm Payment',
       updatingBtn: 'Saving...',
       paidDone: 'Paid',
+      managedBill: 'Managed on the platform',
       markPaidFailed: 'Failed to update payment status',
       errors: {
+        tenant_managed_by_platform: 'The platform manages this organization\'s plan, so this bill cannot be confirmed here. Record the payment on the platform, or refund it.',
         tenant_blocked: 'This organization is suspended or inactive. Activate it before you confirm the payment.',
         not_pending: 'This bill is no longer waiting for payment, so it cannot be confirmed.',
         review_not_matched: 'This payment is no longer under review, or it belongs to another bill. Reload this page.',
@@ -635,6 +686,7 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
         amount_mismatch: 'The amount or currency does not match',
         refunded: 'Already refunded in Omise',
         tenant_blocked: 'The organization is suspended or inactive',
+        managed_by_platform: 'The platform now manages the plan. Record this payment there, or refund it',
         charge_id_not_unique: 'More than one record has this Omise charge',
         document_missing: 'The document was not found',
         document_already_paid: 'The document was already paid another way',

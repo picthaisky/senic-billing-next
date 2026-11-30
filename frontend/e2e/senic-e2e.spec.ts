@@ -824,3 +824,289 @@ for (const { language, pay, notice } of [
     expect(pageErrors).toEqual([]);
   });
 }
+
+// ── Sign-up and the plan while the platform decides it ───────────────────
+
+const json = (status: number, body: unknown) => ({
+  status,
+  contentType: 'application/json',
+  body: JSON.stringify(body),
+});
+
+async function signIn(page: Page) {
+  await page.goto('/login');
+  await page.getByPlaceholder('admin').fill('admin');
+  await page.locator('input[type="password"]').fill('e2e-test-password');
+  await page.getByRole('button', { name: 'เข้าสู่ระบบ' }).click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+}
+
+test('Closed sign-up: the form is not offered, and a configured https page is linked instead E2E', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await setupApiMocks(page);
+
+  let config: Record<string, unknown> = { demoLoginEnabled: false, signupEnabled: false, signupUrl: null };
+  let signups = 0;
+  await page.route('**/api/auth/config', (route) => route.fulfill(envelope(config)));
+  await page.route('**/api/auth/signup-tenant', (route) => {
+    signups += 1;
+    return route.fulfill(json(403, { success: false, code: 'tenant_managed_by_platform', message: 'closed' }));
+  });
+
+  // 1. Closed, nowhere else to go: a plain note.
+  await page.goto('/login');
+  await expect(page.getByText('ขณะนี้ปิดรับสมัครผ่านหน้านี้ กรุณาติดต่อผู้ให้บริการ')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'สมัครเปิดใช้งานองค์กรใหม่' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'สมัครเปิดใช้งานองค์กรใหม่' })).toHaveCount(0);
+
+  // 2. Closed, with the platform's page: a link to it. Anything but https is not linked.
+  config = { ...config, signupUrl: 'https://signup.example.com/billing' };
+  await page.reload();
+  await expect(page.getByRole('link', { name: 'สมัครเปิดใช้งานองค์กรใหม่' })).toHaveAttribute(
+    'href',
+    'https://signup.example.com/billing'
+  );
+  await expect(page.getByRole('button', { name: 'สมัครเปิดใช้งานองค์กรใหม่' })).toHaveCount(0);
+
+  config = { ...config, signupUrl: 'javascript:alert(1)' };
+  await page.reload();
+  await expect(page.getByText('ขณะนี้ปิดรับสมัครผ่านหน้านี้ กรุณาติดต่อผู้ให้บริการ')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'สมัครเปิดใช้งานองค์กรใหม่' })).toHaveCount(0);
+
+  // 3. It closed while the form was open: the refusal leads back to sign-in, which says so.
+  config = { demoLoginEnabled: false, signupEnabled: true, signupUrl: null };
+  await page.reload();
+  await page.getByRole('button', { name: 'สมัครเปิดใช้งานองค์กรใหม่' }).click();
+  await page.locator('form input[type="text"]').first().fill('บจก. มาช้า');
+  await page.locator('form input[type="text"]').last().fill('late1');
+  await page.locator('form input[type="password"]').fill('SecretPass123!');
+  await page.getByRole('button', { name: 'เปิดใช้งานองค์กรใหม่' }).click();
+  await expect(page.getByRole('button', { name: 'เข้าสู่ระบบ', exact: true })).toBeVisible();
+  await expect(page.getByText('ขณะนี้ปิดรับสมัครผ่านหน้านี้ กรุณาติดต่อผู้ให้บริการ').first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'สมัครเปิดใช้งานองค์กรใหม่' })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/login/);
+  expect(signups).toBe(1);
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('A refused sign-in for a blocked organization says why and links to the manage page E2E', async ({ page }) => {
+  await setupApiMocks(page);
+  await page.route('**/api/auth/login', (route) =>
+    route.fulfill(
+      json(403, {
+        success: false,
+        code: 'subscription_inactive',
+        message: 'แพ็กเกจขององค์กรหมดอายุแล้ว',
+        status: 'Expired',
+        reason: 'status',
+        manageUrl: 'https://account.example.com/plans',
+      })
+    )
+  );
+
+  await page.goto('/login');
+  await page.getByPlaceholder('admin').fill('admin');
+  await page.locator('input[type="password"]').fill('e2e-test-password');
+  await page.getByRole('button', { name: 'เข้าสู่ระบบ' }).click();
+
+  await expect(page.getByRole('alert')).toContainText('แพ็กเกจขององค์กรหมดอายุแล้ว');
+  await expect(page.getByRole('link', { name: 'จัดการแพ็กเกจ / ติดต่อผู้ให้บริการ' })).toHaveAttribute(
+    'href',
+    'https://account.example.com/plans'
+  );
+  await expect(page).toHaveURL(/\/login$/);
+});
+
+test('Settings shows the entitlement and sells nothing while the platform decides the plan E2E', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await setupApiMocks(page);
+
+  let current: Record<string, unknown> = {
+    managedByPlatform: true,
+    manageUrl: 'https://account.example.com/plans',
+    entitlement: {
+      exists: true,
+      mayWork: true,
+      planName: 'Growth',
+      status: 'Trial',
+      blockedReason: null,
+      validUntil: '2027-01-14T17:00:00Z',
+      blockAfter: '2027-01-21T17:00:00Z',
+    },
+    subscriptionStatus: 'Trial',
+    subscriptionValidUntil: '2027-01-14T17:00:00Z',
+    usage: { currentMonthDocuments: 3, maxDocumentsPerMonth: null, currentUsers: 1, maxUsers: 5 },
+    availablePlans: [],
+  };
+  let checkouts = 0;
+  await page.route('**/api/subscriptions/current', (route) => route.fulfill(envelope(current)));
+  await page.route('**/api/subscriptions/checkout', (route) => {
+    checkouts += 1;
+    return route.fulfill(json(403, { success: false, code: 'tenant_managed_by_platform', message: 'managed' }));
+  });
+
+  await signIn(page);
+  await page.goto('/settings');
+
+  await expect(page.getByText('Growth')).toBeVisible();
+  await expect(page.getByText('ทดลองใช้', { exact: true })).toBeVisible();
+  await expect(page.getByText('สิ้นสุดช่วงทดลองใช้')).toBeVisible();
+  await expect(page.getByText('ใช้งานได้ถึง')).toBeVisible();
+  await expect(page.getByText('3 / ไม่จำกัด')).toBeVisible(); // no limit is not shown as a number
+  await expect(page.getByText(/1 \/ 5 /)).toBeVisible();
+  await expect(page.getByRole('link', { name: 'จัดการแพ็กเกจ / ติดต่อผู้ให้บริการ' })).toHaveAttribute(
+    'href',
+    'https://account.example.com/plans'
+  );
+  // Nothing from the old price list.
+  await expect(page.getByText('Pro Business')).toHaveCount(0);
+  await expect(page.getByText('Free Starter')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'เลือกแพ็กเกจนี้' })).toHaveCount(0);
+
+  // Past due is still usable and is shown as such. No manage page: the support text.
+  current = {
+    ...current,
+    manageUrl: null,
+    entitlement: { ...(current.entitlement as object), status: 'PastDue' },
+  };
+  await page.reload();
+  await expect(page.getByText('ค้างชำระ', { exact: true })).toBeVisible();
+  await expect(page.getByText('กรุณาติดต่อผู้ให้บริการเพื่อจัดการแพ็กเกจ')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'จัดการแพ็กเกจ / ติดต่อผู้ให้บริการ' })).toHaveCount(0);
+
+  expect(checkouts).toBe(0);
+  expect(pageErrors).toEqual([]);
+});
+
+test('Without enforcement, an organization with no plan shows a neutral label and no limits E2E', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await setupApiMocks(page);
+  await page.route('**/api/subscriptions/current', (route) =>
+    route.fulfill(
+      envelope({
+        subscriptionStatus: 'Active',
+        subscriptionValidUntil: null,
+        currentPlan: null,
+        usage: { currentMonthDocuments: 7, maxDocumentsPerMonth: null, currentUsers: 2, maxUsers: null },
+        availablePlans: [
+          { id: 'plan-pro', name: 'Pro Business', monthlyPrice: 990, yearlyPrice: 9900, maxUsers: 10, maxDocumentsPerMonth: 500, features: '[]' },
+        ],
+      })
+    )
+  );
+
+  await signIn(page);
+  await page.goto('/settings');
+  await expect(page.getByText('ยังไม่ได้กำหนดแพ็กเกจ')).toBeVisible();
+  await expect(page.getByText('7 / ไม่จำกัด')).toBeVisible();
+  await expect(page.getByText('2 / ไม่จำกัด')).toBeVisible();
+  // The old price list is still offered, as before.
+  await expect(page.getByRole('button', { name: 'เลือกแพ็กเกจนี้' })).toBeVisible();
+  expect(pageErrors).toEqual([]);
+});
+
+test('A blocked organization sees why in place, stays signed in, and works again after a check E2E', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await setupApiMocks(page);
+  await signIn(page);
+
+  const state = { blocked: true, logins: 0 };
+  const refusal = {
+    success: false,
+    code: 'subscription_inactive',
+    message: 'server text',
+    status: 'Suspended',
+    reason: 'status',
+    validUntil: '2026-12-31T17:00:00Z',
+    manageUrl: 'https://account.example.com/plans',
+  };
+  await page.route('**/api/auth/login', (route) => {
+    state.logins += 1;
+    return route.fulfill(json(403, refusal));
+  });
+  await page.route('**/api/customers**', (route) =>
+    state.blocked ? route.fulfill(json(403, refusal)) : route.fulfill(envelope([]))
+  );
+  await page.route('**/api/subscriptions/current', (route) =>
+    route.fulfill(
+      envelope({
+        managedByPlatform: true,
+        manageUrl: 'https://account.example.com/plans',
+        entitlement: {
+          exists: true,
+          mayWork: !state.blocked,
+          planName: 'Growth',
+          status: state.blocked ? 'Suspended' : 'Active',
+          blockedReason: state.blocked ? 'status' : null,
+          validUntil: '2026-12-31T17:00:00Z',
+          blockAfter: null,
+        },
+        usage: { currentMonthDocuments: 0, maxDocumentsPerMonth: null, currentUsers: 1, maxUsers: null },
+        availablePlans: [],
+      })
+    )
+  );
+
+  // 1. The first refused request replaces the application with the explanation.
+  await page.goto('/customers');
+  await expect(page.getByRole('heading', { name: 'องค์กรนี้ยังใช้งานไม่ได้ในขณะนี้' })).toBeVisible();
+  await expect(page.getByText('องค์กรนี้ถูกระงับการใช้งานชั่วคราว')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'จัดการแพ็กเกจ / ติดต่อผู้ให้บริการ' })).toHaveAttribute(
+    'href',
+    'https://account.example.com/plans'
+  );
+  // No page stays open behind it, and the user is neither signed out nor sent to sign in.
+  await expect(page.locator('nav, aside')).toHaveCount(0);
+  await expect(page).toHaveURL(/\/customers$/);
+  expect(
+    await page.evaluate(() => JSON.parse(localStorage.getItem('senic-auth-storage') ?? '{}')?.state?.token)
+  ).toBe('e2e-jwt-token');
+  expect(state.logins).toBe(0);
+
+  // 2. Still blocked: it says so and stays.
+  await page.getByRole('button', { name: 'ตรวจสอบอีกครั้ง' }).click();
+  await expect(page.getByText('ยังใช้งานไม่ได้ กรุณาลองใหม่ภายหลัง')).toBeVisible();
+
+  // 3. Resumed on the platform: the application comes back without signing in again.
+  state.blocked = false;
+  await page.getByRole('button', { name: 'ตรวจสอบอีกครั้ง' }).click();
+  await expect(page.getByRole('heading', { name: 'องค์กรนี้ยังใช้งานไม่ได้ในขณะนี้' })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/customers$/);
+  expect(state.logins).toBe(0);
+
+  // 4. Signing out from the explanation works and ends on the sign-in page once.
+  state.blocked = true;
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'องค์กรนี้ยังใช้งานไม่ได้ในขณะนี้' })).toBeVisible();
+  await page.getByRole('button', { name: 'ออกจากระบบ' }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByRole('button', { name: 'เข้าสู่ระบบ' })).toBeVisible();
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('A support session whose change was refused sees a notice and can go on viewing E2E', async ({ page }) => {
+  await setupApiMocks(page);
+  await signIn(page);
+  await page.route('**/api/tenants/profile', (route) =>
+    route.request().method() === 'GET'
+      ? route.fallback()
+      : route.fulfill(
+          json(403, { success: false, code: 'support_read_only', message: 'server text', status: 'Suspended', reason: 'status' })
+        )
+  );
+
+  await page.goto('/settings');
+  page.on('dialog', (dialog) => void dialog.accept());
+  await page.getByRole('button', { name: /บันทึก/ }).first().click();
+  await expect(page.getByText(/ผู้ดูแลระบบดูข้อมูลได้อย่างเดียว/)).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'องค์กรนี้ยังใช้งานไม่ได้ในขณะนี้' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'ปิด', exact: true }).click();
+  await expect(page.getByText(/ผู้ดูแลระบบดูข้อมูลได้อย่างเดียว/)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/settings$/);
+});

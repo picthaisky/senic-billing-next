@@ -7,6 +7,7 @@ using SenicBilling.Domain.Entities;
 using SenicBilling.Infrastructure.Auth;
 using SenicBilling.Infrastructure.Data;
 using SenicBilling.Infrastructure.Entitlements;
+using SenicBilling.Infrastructure.Payments;
 
 namespace SenicBilling.API.Controllers;
 
@@ -39,22 +40,28 @@ public class AdminUsersController(SenicBillingDbContext dbContext) : ControllerB
             return Forbid();
         }
 
+        if (Usernames.Clean(request.Username) is not { } username)
+            return BadRequest(new ApiResponse<UserProfileDto>(false, Usernames.InvalidMessage, null));
+        if (!PasswordRules.IsAcceptable(request.Password))
+            return BadRequest(new ApiResponse<UserProfileDto>(false, PasswordRules.Message, null));
+
         var userQuota = await EntitlementService.Resolve(HttpContext?.RequestServices, dbContext)
             .CheckCanAddUserAsync(tenantId, ct);
         if (!userQuota.Allowed)
             return BadRequest(new ApiResponse<UserProfileDto>(false, EntitlementMessages.ForUsers(userQuota), null));
 
-        if (await dbContext.AppUsers.AnyAsync(u => u.TenantId == tenantId && u.Username == request.Username, ct))
+        await using var transaction = await SubscriptionBilling.BeginAsync(dbContext, ct);
+        if (!await Usernames.TryReserveAsync(dbContext, username, ct))
         {
-            return BadRequest(new ApiResponse<UserProfileDto>(false, "ชื่อผู้ใช้งานนี้มีอยู่ในระบบแล้ว", null));
+            return BadRequest(new ApiResponse<UserProfileDto>(false, Usernames.TakenMessage, null));
         }
 
         var user = new AppUser
         {
             Id = Guid.NewGuid(),
             TenantId = tenantId,
-            Username = request.Username,
-            DisplayName = request.DisplayName ?? request.Username,
+            Username = username,
+            DisplayName = request.DisplayName ?? username,
             Email = request.Email,
             PasswordHash = HashPassword(request.Password),
             Role = PlatformRoles.Normalize(request.Role, "User"),
@@ -64,6 +71,8 @@ public class AdminUsersController(SenicBillingDbContext dbContext) : ControllerB
 
         dbContext.AppUsers.Add(user);
         await dbContext.SaveChangesAsync(ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(ct);
 
         var dto = new UserProfileDto(user.Id, user.Username, user.DisplayName, user.Email, user.Role, user.IsActive);
         return Ok(new ApiResponse<UserProfileDto>(true, "สร้างผู้ใช้งานสำเร็จ", dto));
@@ -77,6 +86,9 @@ public class AdminUsersController(SenicBillingDbContext dbContext) : ControllerB
         
         if (user is null)
             return NotFound(new ApiResponse<UserProfileDto>(false, "ไม่พบผู้ใช้งาน", null));
+
+        if (!string.IsNullOrWhiteSpace(request.Password) && !PasswordRules.IsAcceptable(request.Password))
+            return BadRequest(new ApiResponse<UserProfileDto>(false, PasswordRules.Message, null));
 
         if (!string.IsNullOrWhiteSpace(request.Role))
         {

@@ -7,7 +7,8 @@ interface PlatformStats {
   totalTenants: number;
   activeTenants: number;
   totalUsers: number;
-  mrr: number;
+  /** Missing while the platform manages the plans: only the platform knows the prices. */
+  mrr?: number | null;
   recentInvoices: Array<{
     id: string;
     tenantName: string;
@@ -66,8 +67,8 @@ export default function Dashboard() {
     },
     {
       label: t.dashboard.mrrLabel,
-      value: loading ? '...' : `฿ ${data.mrr.toLocaleString(dateLocale)}`,
-      change: t.dashboard.mrrChange,
+      value: loading ? '...' : typeof data.mrr === 'number' ? `฿ ${data.mrr.toLocaleString(dateLocale)}` : '—',
+      change: loading || typeof data.mrr === 'number' ? t.dashboard.mrrChange : t.dashboard.mrrOnPlatform,
       icon: CreditCard,
       color: 'text-emerald-500',
       bg: 'bg-emerald-100',
