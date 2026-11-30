@@ -1419,7 +1419,7 @@ public partial class PlatformIntegrationTests
             var controller = DemoController(db, flag, environment);
             Assert.IsType<NotFoundResult>((await controller.DemoLogin(CancellationToken.None)).Result);
 
-            var config = Assert.IsType<OkObjectResult>(controller.GetClientConfig().Result);
+            var config = Assert.IsType<OkObjectResult>((await controller.GetClientConfig(CancellationToken.None)).Result);
             Assert.False(Assert.IsType<ApiResponse<AuthClientConfig>>(config.Value).Data!.DemoLoginEnabled);
         }
     }
@@ -1431,7 +1431,7 @@ public partial class PlatformIntegrationTests
         await SeedTenantAsync(db, id: OwnerTenantId, username: "admin");
         var controller = DemoController(db, "true", "Development");
 
-        var config = Assert.IsType<OkObjectResult>(controller.GetClientConfig().Result);
+        var config = Assert.IsType<OkObjectResult>((await controller.GetClientConfig(CancellationToken.None)).Result);
         Assert.True(Assert.IsType<ApiResponse<AuthClientConfig>>(config.Value).Data!.DemoLoginEnabled);
 
         var login = Assert.IsType<OkObjectResult>((await controller.DemoLogin(CancellationToken.None)).Result);

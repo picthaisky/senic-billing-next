@@ -94,6 +94,13 @@ public static class EntitlementMessages
         "องค์กรนี้ยังใช้งานไม่ได้ ผู้ดูแลระบบดูข้อมูลได้อย่างเดียว แก้ไขไม่ได้ " +
         "(This organization cannot work now. A support session can only view it.)";
 
+    /// <summary>The API's error code when a support session tries to change who can sign in.</summary>
+    public const string SupportCannotChangeAccessCode = "support_cannot_change_access";
+
+    public const string SupportCannotChangeAccess =
+        "ผู้ดูแลระบบที่เข้าใช้งานแทนไม่สามารถเพิ่มผู้ใช้ หรือแก้ชื่อผู้ใช้ รหัสผ่าน สิทธิ์ สถานะ หรืออีเมลของผู้ใช้ได้ " +
+        "(A support session cannot add users or change a user's name, password, role, status or email address.)";
+
     /// <summary>The API's error code for something that only the platform can do now.</summary>
     public const string ManagedByPlatformCode = "tenant_managed_by_platform";
 

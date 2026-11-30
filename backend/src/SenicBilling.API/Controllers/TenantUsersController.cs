@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using SenicBilling.API.Extensions;
+using SenicBilling.API.Security;
 using SenicBilling.Application.DTOs;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Infrastructure.Auth;
@@ -43,6 +44,9 @@ public class TenantUsersController : ControllerBase
     public async Task<IActionResult> InviteUser([FromBody] RegisterRequest req, CancellationToken ct)
     {
         var tenantId = GetTenantId();
+
+        if (!PlatformRoles.MayChangeAccess(User))
+            return SupportSessions.CannotChangeAccess();
 
         if (!PlatformRoles.MayAssign(User, tenantId, req.Role))
         {
@@ -94,6 +98,9 @@ public class TenantUsersController : ControllerBase
         
         if (user == null) return NotFound("User not found");
 
+        if (!PlatformRoles.MayChangeAccess(User))
+            return SupportSessions.CannotChangeAccess();
+
         if (!PlatformRoles.MayAssign(User, tenantId, req.Role))
         {
             return Forbid();
@@ -113,6 +120,9 @@ public class TenantUsersController : ControllerBase
         var user = await _dbContext.AppUsers.FirstOrDefaultAsync(u => u.Id == id && u.TenantId == tenantId, ct);
         
         if (user == null) return NotFound("User not found");
+
+        if (!PlatformRoles.MayChangeAccess(User))
+            return SupportSessions.CannotChangeAccess();
 
         var callerId = User.TryGetUserId();
         if (callerId.HasValue && callerId.Value == user.Id)

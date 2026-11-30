@@ -10,8 +10,10 @@ using SenicBilling.Infrastructure.Data;
 namespace SenicBilling.API.Security;
 
 /// <summary>
-/// Sends a password reset link, but only when exactly one active account clearly matches. When
-/// several accounts match, none is chosen: nobody gets an email and nothing is changed.
+/// Sends a password reset link, but only to an account that clearly matches: the one active account
+/// with that user name, and the one active account with that email address. When several accounts
+/// have the name, or several have the address, none of those is chosen. A link always goes to the
+/// address stored for its own account, so no account ever gets a link for another one.
 /// </summary>
 public sealed class PasswordResetLinks(
     SenicBillingDbContext db,
@@ -31,11 +33,14 @@ public sealed class PasswordResetLinks(
 
     public async Task SendAsync(string identifier, CancellationToken ct)
     {
-        var user = await FindAsync(identifier, ct);
-        var recipient = !string.IsNullOrWhiteSpace(user?.Email ?? user?.Tenant?.Email)
-            ? !string.IsNullOrWhiteSpace(user!.Email) ? user.Email : user.Tenant!.Email
-            : null;
-        if (user is null || string.IsNullOrWhiteSpace(recipient)) return;
+        foreach (var user in await FindAsync(identifier, ct))
+            await SendAsync(user, ct);
+    }
+
+    private async Task SendAsync(AppUser user, CancellationToken ct)
+    {
+        var recipient = !string.IsNullOrWhiteSpace(user.Email) ? user.Email : user.Tenant?.Email;
+        if (string.IsNullOrWhiteSpace(recipient)) return;
 
         if (throttle?.TryCountResetEmail(user.Id) == false)
         {
@@ -77,26 +82,33 @@ public sealed class PasswordResetLinks(
     }
 
     /// <summary>
-    /// A user name counts first, and an email address only when no account has that user name.
-    /// Users can change their own email address, so it must never get in the way of a user name.
+    /// The user name and the email address are looked up separately, and neither gets in the way of
+    /// the other: users can change their own email address, and a user name may look like an address.
+    /// Something that is not an address is looked up as one only when no account has it as its name,
+    /// as before.
     /// </summary>
-    private async Task<AppUser?> FindAsync(string identifier, CancellationToken ct)
+    private async Task<List<AppUser>> FindAsync(string identifier, CancellationToken ct)
     {
         var wanted = Usernames.Normalize(identifier);
         var active = db.AppUsers.IgnoreQueryFilters().Include(u => u.Tenant).Where(u => u.IsActive);
 
-        var matches = await active
+        var byName = await active
             .Where(u => u.Username.Trim().ToLower() == wanted)
             .OrderBy(u => u.Id).Take(2).ToListAsync(ct);
-        if (matches.Count == 0)
-            matches = await active
+        var byEmail = byName.Count == 0 || wanted.Contains('@')
+            ? await active
                 .Where(u => u.Email != null && u.Email.Trim().ToLower() == wanted)
-                .OrderBy(u => u.Id).Take(2).ToListAsync(ct);
+                .OrderBy(u => u.Id).Take(2).ToListAsync(ct)
+            : [];
 
-        if (matches.Count > 1)
+        if (byName.Count > 1 || byEmail.Count > 1)
             logger?.LogWarning(
                 "A password reset link was not sent: several active accounts share the name or email address. See the duplicate user names report.");
-        return matches.Count == 1 ? matches[0] : null;
+
+        var found = new List<AppUser>();
+        if (byName.Count == 1) found.Add(byName[0]);
+        if (byEmail.Count == 1 && found.All(u => u.Id != byEmail[0].Id)) found.Add(byEmail[0]);
+        return found;
     }
 }
 

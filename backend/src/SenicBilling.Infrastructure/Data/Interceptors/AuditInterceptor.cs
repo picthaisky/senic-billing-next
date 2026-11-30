@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using System.Text.Json;
 using SenicBilling.Domain.Entities;
+using SenicBilling.Infrastructure.Auth;
 
 namespace SenicBilling.Infrastructure.Data.Interceptors;
 
@@ -21,7 +22,9 @@ public class AuditInterceptor(IHttpContextAccessor httpContextAccessor) : SaveCh
                         e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
             .ToList();
 
-        var username = httpContextAccessor.HttpContext?.User?.Identity?.Name ?? "System";
+        // In a support session the log names the operator, not the user the session acts as.
+        var caller = httpContextAccessor.HttpContext?.User;
+        var username = PlatformRoles.AuditActor(caller) ?? "System";
         var tenantIdClaim = httpContextAccessor.HttpContext?.User?.FindFirst("tenantId")?.Value;
         Guid.TryParse(tenantIdClaim, out var tenantId);
         var defaultTenantId = Guid.Parse("00000000-0000-0000-0000-000000000001");
@@ -30,6 +33,16 @@ public class AuditInterceptor(IHttpContextAccessor httpContextAccessor) : SaveCh
                      .Where(e => e.State == EntityState.Added && e.Entity.TenantId == Guid.Empty))
         {
             existingAuditEntry.Entity.TenantId = tenantId == Guid.Empty ? defaultTenantId : tenantId;
+        }
+
+        // The same for a row that a controller wrote itself with the session's user name.
+        if (caller is not null && PlatformRoles.IsImpersonation(caller) && caller.Identity?.Name is { Length: > 0 } actedAs)
+        {
+            foreach (var written in dbContext.ChangeTracker.Entries<AuditLog>()
+                         .Where(e => e.State == EntityState.Added && e.Entity.Username == actedAs))
+            {
+                written.Entity.Username = username;
+            }
         }
 
         if (entries.Count == 0) return base.SavingChangesAsync(eventData, result, cancellationToken);

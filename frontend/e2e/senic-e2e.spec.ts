@@ -1068,6 +1068,21 @@ test('A blocked organization sees why in place, stays signed in, and works again
   ).toBe('e2e-jwt-token');
   expect(state.logins).toBe(0);
 
+  // The organization is suspended while its period still runs: the date is not called past, in either language.
+  await expect(page.getByText(/^สิ้นสุดรอบการใช้งาน: /)).toBeVisible();
+  const useLanguage = (language: string) =>
+    page.evaluate(
+      (value) => localStorage.setItem('senic-locale-storage', JSON.stringify({ state: { language: value }, version: 0 })),
+      language
+    );
+  await useLanguage('en');
+  await page.reload();
+  await expect(page.getByText(/^End of current period: /)).toBeVisible();
+  await expect(page.getByText(/Period ended/i)).toHaveCount(0);
+  await useLanguage('th');
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'องค์กรนี้ยังใช้งานไม่ได้ในขณะนี้' })).toBeVisible();
+
   // 2. Still blocked: it says so and stays.
   await page.getByRole('button', { name: 'ตรวจสอบอีกครั้ง' }).click();
   await expect(page.getByText('ยังใช้งานไม่ได้ กรุณาลองใหม่ภายหลัง')).toBeVisible();

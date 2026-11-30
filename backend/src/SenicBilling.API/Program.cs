@@ -33,8 +33,7 @@ builder.Services.AddScoped<SenicBilling.Infrastructure.Data.Interceptors.AuditIn
 builder.Services.AddDbContext<SenicBillingDbContext>((sp, options) =>
 {
     options.UseNpgsql(
-        builder.Configuration.GetConnectionString("DefaultConnection") ??
-        "Host=localhost;Port=5432;Database=senic_billing;Username=postgres;Password=postgres",
+        DatabaseConnection.Resolve(builder.Configuration),
         npgsqlOptions => npgsqlOptions.MigrationsAssembly("SenicBilling.Infrastructure")
     );
     
@@ -121,12 +120,12 @@ builder.Services.AddHostedService<PasswordResetWorker>();
 
 // MinIO Storage
 var minioEndpoint = builder.Configuration["Minio:Endpoint"] ?? "localhost:9000";
-var minioAccessKey = builder.Configuration["Minio:AccessKey"] ?? "admin";
-var minioSecretKey = builder.Configuration["Minio:SecretKey"] ?? "password123";
+// No built-in credentials: see StorageCredentials.
+var storageCredentials = SenicBilling.Infrastructure.Storage.StorageCredentials.Resolve(builder.Configuration);
 
 builder.Services.AddMinio(configureClient => configureClient
     .WithEndpoint(minioEndpoint)
-    .WithCredentials(minioAccessKey, minioSecretKey)
+    .WithCredentials(storageCredentials.AccessKey, storageCredentials.SecretKey)
     .Build());
 
 builder.Services.AddScoped<SenicBilling.Application.Interfaces.IStorageService, SenicBilling.Infrastructure.Storage.MinioStorageService>();
@@ -136,8 +135,7 @@ builder.Services.AddScoped<SenicBilling.Application.Interfaces.IStorageService, 
 // ──────────────────────────────────────────────
 builder.Services.AddHealthChecks()
     .AddNpgSql(
-        builder.Configuration.GetConnectionString("DefaultConnection") ?? 
-        "Host=localhost;Port=5432;Database=senic_billing;Username=postgres;Password=postgres",
+        DatabaseConnection.Resolve(builder.Configuration),
         name: "Database")
     .AddCheck<MinioHealthCheck>("MinIO");
 
@@ -210,6 +208,11 @@ if (jwtKeyProblem != JwtKeyProblem.None)
         jwtKeyProblem, JwtSigningKey.MinimumBytes);
 }
 
+if (!storageCredentials.Configured)
+{
+    app.Logger.LogWarning("Minio:AccessKey and Minio:SecretKey (MINIO_ROOT_USER, MINIO_ROOT_PASSWORD) are not both set: attachments and logos in storage do not work until they are.");
+}
+
 SelfSignup.LogProblems(app.Configuration, app.Logger);
 
 // ──────────────────────────────────────────────
@@ -222,6 +225,12 @@ using (var scope = app.Services.CreateScope())
 
     var seeder = scope.ServiceProvider.GetRequiredService<DevelopmentDataSeeder>();
     await seeder.EnsureSubscriptionPlansAsync();
+
+    await SelfSignup.LogMissingPlanAsync(
+        dbContext,
+        app.Configuration,
+        EntitlementService.Resolve(scope.ServiceProvider, dbContext).SnapshotMode,
+        app.Logger);
 
     await SeededOwnerAdmin.Default.ApplyBootstrapAsync(
         dbContext,
@@ -256,8 +265,9 @@ app.UseAuthentication();
 // While entitlements are enforced: one check for every endpoint, so a new one is covered as well.
 app.UseMiddleware<TenantGateMiddleware>();
 app.UseAuthorization();
-app.MapHealthChecks("/health");
-app.MapHealthChecks("/api/health");
+// The running build is in the X-App-Version header (docs/operations-release-notes.md).
+app.MapHealthChecks("/health", AppVersion.HealthOptions());
+app.MapHealthChecks("/api/health", AppVersion.HealthOptions());
 app.MapControllers();
 // While entitlements are enforced, a live connection ends when its token does.
 var enforceEntitlements = app.Services

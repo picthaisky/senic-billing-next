@@ -23,12 +23,21 @@ obj/
 .idea/
 
 # Environment Variables
+# Every environment file and every copy of one (stack.env.local, stack.env.old, prod.env,
+# ...). Only the templates that end in .example are kept.
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-stack.env
+.env.*
+*.env
+stack.env*
+!.env.example
+!stack.env.example
+
+# Certificates, keys and database backups
+*.pfx
+*.p12
+*.pem
+*.key
+*.bak
 
 # Logs
 npm-debug.log*
@@ -46,8 +55,14 @@ logs/
 ehthumbs.db
 Thumbs.db
 
-# Docker
-.dockerignore
+# Editor history (may hold old copies of settings files)
+.history/
+
+# Local backups and restore rehearsals
+*.dump
+
+# Docker (the .dockerignore files are tracked: they keep build output and local
+# settings out of the images)
 !docker-compose.yml
 !backend/Dockerfile
 !frontend/Dockerfile

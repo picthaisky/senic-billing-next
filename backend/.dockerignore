@@ -1,0 +1,27 @@
+# Keeps local build output, editor state and local settings out of the image build.
+# The image is built from source by `dotnet publish`; nothing below is needed for it.
+**/bin/
+**/obj/
+**/.vs/
+**/.vscode/
+**/.idea/
+**/.history/
+**/TestResults/
+**/*.user
+**/.env
+**/.env.*
+**/stack.env*
+**/*.env
+**/*.pem
+**/*.key
+**/*.bak
+**/*.dump
+**/appsettings.*.local.json
+**/secrets.json
+**/*.pfx
+**/*.p12
+**/App_Data/
+.git
+.gitignore
+.dockerignore
+Dockerfile

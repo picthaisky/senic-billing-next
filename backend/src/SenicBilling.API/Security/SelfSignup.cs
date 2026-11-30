@@ -64,6 +64,19 @@ public static class SelfSignup
             .FirstOrDefault();
     }
 
+    /// <summary>
+    /// At startup, once the database is ready: says so when sign-up is open but every sign-up would
+    /// be refused, because there is no plan for it.
+    /// </summary>
+    public static async Task LogMissingPlanAsync(
+        SenicBillingDbContext db, IConfiguration configuration, bool snapshotMode, ILogger logger, CancellationToken ct = default)
+    {
+        if (IsOpen(configuration, snapshotMode) && await FindPlanAsync(db, configuration, ct) is null)
+            logger.LogError(
+                "Sign-up is open, but there is no active plan that costs nothing, or {Setting} does not name one. Every sign-up is refused, and the login page shows sign-up as closed, until such a plan exists or {Enabled} is false.",
+                PlanKey, EnabledKey);
+    }
+
     /// <summary>At startup: says which settings are ignored, without their values.</summary>
     public static void LogProblems(IConfiguration configuration, ILogger logger)
     {

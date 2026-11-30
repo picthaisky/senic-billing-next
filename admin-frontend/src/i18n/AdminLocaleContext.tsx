@@ -319,7 +319,7 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
     },
     duplicates: {
       title: (count) => `ชื่อผู้ใช้ที่ซ้ำกัน ${count} ชื่อ`,
-      help: 'บัญชีเหล่านี้ใช้ชื่อซ้ำกันมาก่อนที่ระบบจะกำหนดให้ชื่อไม่ซ้ำ ถ้ารหัสผ่านไม่เหมือนกันก็ยังเข้าสู่ระบบได้ แต่ขอลิงก์ตั้งรหัสผ่านใหม่ด้วยชื่อที่ซ้ำไม่ได้ กรุณาตกลงกับแต่ละองค์กรก่อนแก้ไข ระบบไม่เปลี่ยนชื่อให้เอง',
+      help: 'บัญชีเหล่านี้ใช้ชื่อซ้ำกันมาก่อนที่ระบบจะกำหนดให้ชื่อไม่ซ้ำ ถ้ารหัสผ่านไม่เหมือนกันก็ยังเข้าสู่ระบบได้ แต่ขอลิงก์ตั้งรหัสผ่านใหม่ด้วยชื่อที่ซ้ำไม่ได้ กรุณาตกลงกับแต่ละองค์กรก่อนแก้ไข ระบบไม่เปลี่ยนชื่อให้เอง ผู้ดูแลขององค์กรเปลี่ยนชื่อผู้ใช้ได้ที่หน้าจัดการผู้ใช้งานขององค์กร (ดูหัวข้อ 4 ของคู่มือ access release)',
       truncated: 'แสดงเพียงบางส่วน กรุณาใช้คำสั่งในคู่มือเพื่อดูรายการทั้งหมด',
       active: 'ใช้งานอยู่',
       inactive: 'ปิดใช้งาน',
@@ -570,7 +570,7 @@ export const ADMIN_RESOURCES: Record<AdminLocale, AdminTranslations> = {
     },
     duplicates: {
       title: (count) => `${count} user name(s) used by more than one account`,
-      help: 'These accounts are from before user names had to be unique. They can still sign in if their passwords differ, but the shared name cannot be used to get a password reset link. Agree each change with the organizations first. Nothing is renamed automatically.',
+      help: 'These accounts are from before user names had to be unique. They can still sign in if their passwords differ, but the shared name cannot be used to get a password reset link. Agree each change with the organizations first. Nothing is renamed automatically: an administrator of the organization changes the user name on its user management page (section 4 of the access release guide).',
       truncated: 'Only part of the list is shown. Use the query in the operator guide to see all of it.',
       active: 'active',
       inactive: 'inactive',

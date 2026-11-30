@@ -26,6 +26,11 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends curl fontconfig fonts-thai-tlwg && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/publish .
 
+# Which build this is (for example sha-0123abc). The health endpoints return it in the
+# X-App-Version header, so a deployment can be confirmed from outside.
+ARG APP_VERSION=dev
+ENV APP_VERSION=$APP_VERSION
+
 # 8080 = public API (proxied by nginx).
 # 8081 = internal port for senic-tenants-platform (PlatformIntegration__InternalPort):
 #        integration API and /health only. Never publish it to the host, never proxy it.

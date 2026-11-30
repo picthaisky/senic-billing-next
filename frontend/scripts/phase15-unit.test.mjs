@@ -178,7 +178,7 @@ test('Phase 15 backend payment callback, MinIO logo fallback, upload magic-bytes
   assert.match(compose, /App__FrontendBaseUrl/);
   assert.match(compose, /App__AdminBaseUrl/);
 
-  const stackEnv = fs.readFileSync(path.join(repoRoot, 'stack.env'), 'utf8');
+  const stackEnv = fs.readFileSync(path.join(repoRoot, 'stack.env.example'), 'utf8');
   assert.match(stackEnv, /APP_FRONTEND_BASE_URL/);
   assert.match(stackEnv, /APP_ADMIN_BASE_URL/);
 
