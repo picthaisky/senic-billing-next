@@ -237,7 +237,7 @@ test('Super Admin Portal enforces token isolation and completes Dashboard, Tenan
 
   // 2. Super Admin Login -> Dashboard
   await page.locator('input[type="text"]').fill('superadmin');
-  await page.locator('input[type="password"]').fill('admin123');
+  await page.locator('input[type="password"]').fill('e2e-test-password');
   await page.getByRole('button', { name: 'เข้าสู่ระบบ', exact: true }).click();
 
   await expect(page.getByRole('heading', { name: 'ภาพรวมระบบ (Platform Dashboard)' })).toBeVisible();
@@ -271,6 +271,7 @@ test('Super Admin Portal enforces token isolation and completes Dashboard, Tenan
   await expect(page.getByRole('heading', { name: 'บิลค่าบริการแพ็กเกจ (SaaS Billing Invoices)' })).toBeVisible();
   page.on('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: 'ยืนยันชำระเงิน' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'ยืนยันชำระเงิน' }).click();
   await expect(page.getByText('ชำระแล้ว')).toBeVisible();
 
   // 6. Platform Announcements & Create Announcement flow
@@ -323,7 +324,7 @@ test('Admin Portal mobile viewport (390x844) provides slide-over sidebar drawer,
 
   await page.goto('/');
   await page.locator('input[type="text"]').fill('superadmin');
-  await page.locator('input[type="password"]').fill('admin123');
+  await page.locator('input[type="password"]').fill('e2e-test-password');
   await page.getByRole('button', { name: 'เข้าสู่ระบบ', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'ภาพรวมระบบ (Platform Dashboard)' })).toBeVisible();
 
@@ -355,6 +356,172 @@ test('Admin Portal mobile viewport (390x844) provides slide-over sidebar drawer,
   expect(manifestRes.ok()).toBe(true);
   const offlineRes = await page.request.get('/offline.html');
   expect(offlineRes.ok()).toBe(true);
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Finance confirms the exact bill, resolves one payment, and reaches every page E2E', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await setupAdminMocks(page);
+
+  const review = (n: number, extra: Record<string, unknown> = {}) => ({
+    chargeId: `chrg_${n}`,
+    purpose: 'Subscription',
+    tenantName: 'Same Shop',
+    tenantValidUntil: '2027-09-30T00:00:00Z',
+    subscriptionId: `bill-${n}`,
+    planName: 'Pro',
+    billingCycle: 'Monthly',
+    billStatus: 'Pending',
+    billCreatedAt: '2026-11-01T00:00:00Z',
+    expectedAmount: 790,
+    documentId: null,
+    documentNumber: null,
+    amount: 790,
+    currency: 'THB',
+    reason: 'tenant_blocked',
+    canConfirm: true,
+    recordedAt: '2026-11-02T00:00:00Z',
+    ...extra,
+  });
+  // Two similar bills. One has no known amount. A payment for a document can only be resolved.
+  let open = [
+    review(1),
+    review(2, { reason: 'amount_unknown', expectedAmount: null }),
+    review(3, {
+      purpose: 'Document',
+      subscriptionId: null,
+      planName: null,
+      billStatus: null,
+      documentId: 'doc-3',
+      documentNumber: 'INV-0003',
+      reason: 'document_changed',
+      canConfirm: false,
+    }),
+    ...Array.from({ length: 50 }, (_, i) => review(100 + i, { reason: 'refunded', canConfirm: false })),
+  ];
+  const bill = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    reference: `BANK-${id}`,
+    hasOpenReview: false,
+    tenantName: 'Same Shop',
+    tenantValidUntil: '2027-09-30T00:00:00Z',
+    planName: 'Pro',
+    billingCycle: 'Monthly',
+    amount: 1290,
+    status: 'Pending',
+    startDate: '2026-11-01T00:00:00Z',
+    endDate: '2026-12-01T00:00:00Z',
+    createdAt: '2026-11-01T00:00:00Z',
+    ...extra,
+  });
+  const posts: { path: string; body: unknown }[] = [];
+  const billQueries: string[] = [];
+  let refuse: string | null = null;
+
+  await page.route('**/api/superadmin/billing/**', async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname.replace('/api/superadmin/billing', '');
+    const json = (body: unknown, status = 200) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    const pageNumber = Number(url.searchParams.get('page') || '1');
+
+    if (req.method() === 'GET' && path === '/payments-to-review') {
+      return json({ success: true, data: open.slice((pageNumber - 1) * 50, pageNumber * 50), total: open.length });
+    }
+    if (req.method() === 'GET' && path === '/invoices') {
+      billQueries.push(url.searchParams.toString());
+      return pageNumber === 2 || url.searchParams.get('search')
+        ? json({ success: true, data: [bill('old-bill', { hasOpenReview: true })], total: 51 })
+        : json({ success: true, data: Array.from({ length: 50 }, (_, i) => bill(`new-${i}`)), total: 51 });
+    }
+    if (req.method() === 'POST') {
+      posts.push({ path, body: req.postData() ? req.postDataJSON() : null });
+      if (refuse) return json({ success: false, code: refuse }, 409);
+      const body = req.postData() ? (req.postDataJSON() as { reviewedChargeId?: string }) : {};
+      const done = path.endsWith('/resolve') ? path.split('/')[2] : body.reviewedChargeId;
+      open = open.filter((r) => r.chargeId !== done);
+      return json({ success: true, changed: true, data: { validUntil: '2027-10-30T00:00:00Z' } });
+    }
+    return json({ success: true, data: null });
+  });
+
+  await page.goto('/');
+  await page.locator('input[type="text"]').fill('superadmin');
+  await page.locator('input[type="password"]').fill('e2e-test-password');
+  await page.getByRole('button', { name: 'เข้าสู่ระบบ', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'ภาพรวมระบบ (Platform Dashboard)' })).toBeVisible();
+  await page.getByTestId('admin-locale-toggle').click();
+  await page.getByRole('link', { name: /invoices/i }).click();
+
+  const list = page.getByRole('region', { name: /Payments Received but Not Applied/ });
+  const dialog = page.getByRole('dialog');
+  const rowOf = (text: string) => list.getByRole('row').filter({ hasText: text });
+  await expect(list.getByRole('heading')).toContainText('(53)');
+  await expect(rowOf('chrg_3').first()).toContainText('INV-0003');
+  await expect(rowOf('bill-1').first()).toContainText('790.00 THB');
+
+  // 1. An unknown amount: Finance must confirm it, and only this bill and charge are sent.
+  const second = list.getByRole('row').filter({ has: page.getByRole('cell', { name: 'chrg_2', exact: true }) });
+  await expect(second).toContainText('Original charge: Not known');
+  await second.getByRole('button', { name: 'Confirm this bill with this payment' }).click();
+  await expect(dialog).toContainText('bill-2');
+  await expect(dialog).toContainText('chrg_2');
+  await expect(dialog).toContainText('9/30/2027');
+  const confirm = dialog.getByRole('button', { name: 'Confirm this bill with this payment' });
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole('checkbox').check();
+
+  // A refusal stays in the dialog, in words.
+  refuse = 'review_not_matched';
+  await confirm.click();
+  await expect(dialog.getByRole('alert')).toContainText('belongs to another bill');
+  refuse = null;
+  await confirm.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('status')).toContainText('10/30/2027');
+  await expect(list.getByRole('heading')).toContainText('(52)');
+  expect(posts).toEqual(
+    Array(2).fill({ path: '/invoices/bill-2/mark-paid', body: { reviewedChargeId: 'chrg_2', amountConfirmed: true } }),
+  );
+
+  // 2. A document can only be resolved, with a decision and a reference.
+  const third = rowOf('INV-0003');
+  await expect(third.getByRole('button', { name: 'Confirm this bill with this payment' })).toHaveCount(0);
+  await third.getByRole('button', { name: 'Resolve' }).click();
+  const save = dialog.getByRole('button', { name: 'Save decision' });
+  await expect(save).toBeDisabled();
+  await dialog.getByRole('combobox').selectOption('refunded');
+  await dialog.getByRole('textbox').fill('  RF-1  ');
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  expect(posts.at(-1)).toEqual({
+    path: '/payments-to-review/chrg_3/resolve',
+    body: { decision: 'refunded', reference: 'RF-1' },
+  });
+
+  // 3. The next page of the review list.
+  await expect(list.getByRole('heading')).toContainText('(51)');
+  await list.getByRole('button', { name: 'Next' }).click();
+  await expect(rowOf('chrg_149')).toHaveCount(1);
+  await expect(rowOf('chrg_100')).toHaveCount(0);
+
+  // 4. A bill that is not among the newest 50, confirmed for money received outside Omise.
+  await expect(page.getByText('old-bill', { exact: true })).toHaveCount(0);
+  await page.getByPlaceholder(/bill id/).fill('old-bill');
+  await page.getByRole('combobox').selectOption('Pending');
+  await expect(page.getByText('old-bill', { exact: true })).toBeVisible();
+  expect(billQueries.at(-1)).toContain('status=Pending');
+  expect(billQueries.at(-1)).toContain('search=old-bill');
+  await page.getByRole('button', { name: 'Confirm Payment' }).click();
+  await expect(dialog).toContainText('Outside Omise');
+  await expect(dialog).toContainText('BANK-old-bill');
+  await expect(dialog.getByRole('alert')).toContainText('under review');
+  await dialog.getByRole('button', { name: 'Confirm Payment' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(posts.at(-1)).toEqual({ path: '/invoices/old-bill/mark-paid', body: null });
 
   expect(pageErrors).toEqual([]);
 });

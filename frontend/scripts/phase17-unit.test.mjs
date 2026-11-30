@@ -44,8 +44,18 @@ test('Phase 17: TenantSubscriptionController, TenantsController, and SaPlansCont
   assert.match(subCtrl, /\[Authorize\(Roles = "Admin,SystemAdmin,SuperAdmin"\)\]/);
   assert.match(subCtrl, /plan\.MaxUsers > 0/);
   assert.match(subCtrl, /CheckoutSubscriptionPlan/);
-  assert.match(subCtrl, /TryGetProperty\("key"/);
-  assert.match(subCtrl, /RenewSubscriptionWebhook/);
+  // Both webhooks use only the event type and the charge id, and the same one-time settlement.
+  const infrastructure = path.join(repoRoot, 'backend', 'src', 'SenicBilling.Infrastructure', 'Payments');
+  const settlement = fs.readFileSync(path.join(infrastructure, 'ChargeSettlementService.cs'), 'utf8');
+  const paymentsCtrl = fs.readFileSync(
+    path.join(repoRoot, 'backend', 'src', 'SenicBilling.API', 'Controllers', 'PaymentsController.cs'),
+    'utf8'
+  );
+  for (const controller of [subCtrl, paymentsCtrl]) {
+    assert.match(controller, /GatewayCharges\.CompletedChargeId\(payload\)/);
+    assert.doesNotMatch(controller, /payload\.TryGetProperty|"metadata"|"description"/);
+  }
+  assert.match(settlement, /RenewSubscriptionWebhook/);
 
   const tenantsCtrl = fs.readFileSync(
     path.join(repoRoot, 'backend', 'src', 'SenicBilling.API', 'Controllers', 'TenantsController.cs'),

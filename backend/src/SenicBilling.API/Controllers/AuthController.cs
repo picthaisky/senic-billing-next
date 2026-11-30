@@ -48,6 +48,10 @@ public class AuthController : ControllerBase
         _environment = environment;
     }
 
+    // Nothing registers this service outside tests, so the running application uses the default.
+    private SeededOwnerAdmin SeededAdmin =>
+        HttpContext?.RequestServices?.GetService<SeededOwnerAdmin>() ?? SeededOwnerAdmin.Default;
+
     private IEntitlementService Entitlements =>
         EntitlementService.Resolve(HttpContext?.RequestServices, dbContext);
 
@@ -81,7 +85,16 @@ public class AuthController : ControllerBase
             return Unauthorized(new ApiResponse<LoginResponse>(false, "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง", null));
         }
 
-        var isPlatformAdmin = user.Role is "SuperAdmin" or "SystemAdmin";
+        // Same answer as a wrong password. Checked before anything is saved, so the stored hash
+        // format makes no difference.
+        if (SeededAdmin.IsRefusedPassword(user.Id, request.Password, _environment?.IsDevelopment() == true))
+        {
+            HttpContext?.RequestServices?.GetService<ILogger<AuthController>>()?.LogCritical(
+                "The seeded administrator still has its initial password, so the sign-in was refused. Change its password (see docs/security-release-notes.md).");
+            return Unauthorized(new ApiResponse<LoginResponse>(false, "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง", null));
+        }
+
+        var isPlatformAdmin = ClaimsPrincipalExtensions.IsPlatformAdminUser(user.Role, user.TenantId);
         if (!isPlatformAdmin && user.Tenant is not null &&
             !(await Entitlements.GetAccessAsync(user.TenantId, ct)).MayWork)
         {
@@ -160,54 +173,6 @@ public class AuthController : ControllerBase
         );
 
         return Ok(new ApiResponse<LoginResponse>(true, "เข้าสู่ระบบตัวอย่างสำเร็จ", response));
-    }
-
-    /// <summary>Register a new user (Admin only)</summary>
-    [HttpPost("register")]
-    [Authorize(Roles = "Admin,SystemAdmin,SuperAdmin")]
-    public async Task<ActionResult<ApiResponse<UserInfo>>> Register(
-        [FromBody] RegisterRequest request, CancellationToken ct)
-    {
-        var tenantId = GetTenantId();
-
-        var tenant = await dbContext.Tenants
-            .FirstOrDefaultAsync(t => t.Id == tenantId, ct);
-
-        var userQuota = await Entitlements.CheckCanAddUserAsync(tenantId, ct);
-        if (!userQuota.Allowed)
-            return BadRequest(new ApiResponse<UserInfo>(false, EntitlementMessages.ForUsers(userQuota), null));
-
-        var existingUser = await dbContext.AppUsers
-            .AnyAsync(u => u.TenantId == tenantId && u.Username == request.Username, ct);
-
-        if (existingUser)
-        {
-            return Conflict(new ApiResponse<UserInfo>(false, "ชื่อผู้ใช้นี้มีในระบบแล้ว", null));
-        }
-
-        var user = new AppUser
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenantId,
-            Username = request.Username,
-            DisplayName = request.DisplayName,
-            Email = request.Email,
-            PasswordHash = HashPassword(request.Password),
-            Role = string.IsNullOrWhiteSpace(request.Role) ? "User" : request.Role
-        };
-
-        dbContext.AppUsers.Add(user);
-        await dbContext.SaveChangesAsync(ct);
-
-        var info = new UserInfo(
-            user.Id,
-            user.Username,
-            user.DisplayName,
-            user.Role,
-            tenantId,
-            tenant?.CompanyName ?? "",
-            ClaimsPrincipalExtensions.IsPlatformAdminUser(user.Role, tenantId));
-        return CreatedAtAction(nameof(Register), new ApiResponse<UserInfo>(true, "สร้างผู้ใช้สำเร็จ", info));
     }
 
     /// <summary>Return current authenticated user identity from verified JWT and database</summary>
@@ -405,12 +370,6 @@ public class AuthController : ControllerBase
 
     private static string ComputeSha256Hex(string input) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input)));
-
-    private Guid GetTenantId()
-    {
-        var claim = User.FindFirst("tenantId")?.Value;
-        return claim is not null ? Guid.Parse(claim) : throw new UnauthorizedAccessException("Tenant claim not found");
-    }
 
     private static string HashPassword(string password) =>
         PasswordHasher.HashPassword(password);

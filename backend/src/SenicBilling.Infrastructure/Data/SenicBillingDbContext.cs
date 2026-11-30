@@ -25,6 +25,7 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
     public DbSet<RecurringInvoice> RecurringInvoices => Set<RecurringInvoice>();
     public DbSet<SubscriptionPlan> SubscriptionPlans => Set<SubscriptionPlan>();
     public DbSet<TenantSubscription> TenantSubscriptions => Set<TenantSubscription>();
+    public DbSet<GatewayChargeRecord> GatewayChargeRecords => Set<GatewayChargeRecord>();
     public DbSet<BillingInvoice> BillingInvoices => Set<BillingInvoice>();
     public DbSet<TenantUsageStat> TenantUsageStats => Set<TenantUsageStat>();
     public DbSet<ExpenseRecord> ExpenseRecords => Set<ExpenseRecord>();
@@ -402,6 +403,22 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
+        // The charge id is the primary key: the database accepts each paid charge only once.
+        modelBuilder.Entity<GatewayChargeRecord>(entity =>
+        {
+            entity.HasKey(e => e.ChargeId);
+            entity.Property(e => e.ChargeId).HasMaxLength(100);
+            entity.Property(e => e.Purpose).IsRequired().HasMaxLength(20);
+            entity.Property(e => e.Currency).IsRequired().HasMaxLength(10);
+            entity.Property(e => e.Outcome).IsRequired().HasMaxLength(20);
+            entity.Property(e => e.ReviewReason).HasMaxLength(50);
+            entity.Property(e => e.Source).IsRequired().HasMaxLength(50);
+            entity.Property(e => e.ResolvedBy).HasMaxLength(100);
+            entity.HasIndex(e => new { e.Outcome, e.RecordedAt });
+            entity.HasIndex(e => e.TenantSubscriptionId);
+            entity.HasIndex(e => e.DocumentId);
+        });
+
         modelBuilder.Entity<BillingInvoice>(entity =>
         {
             entity.HasKey(e => e.Id);
@@ -697,7 +714,8 @@ public class SenicBillingDbContext(DbContextOptions<SenicBillingDbContext> optio
             Username = "admin",
             DisplayName = "System Admin",
             Email = "admin@senic.local",
-            // SHA256 base64 for "admin123" -> JAvlGPq9JyTdtvBO6x2llnRI1+gxwIyPqCKAn3THIKk=
+            // Never change this row or its hash: EF would reset or delete the live account.
+            // SeededOwnerAdmin decides whether it can sign in.
             PasswordHash = "JAvlGPq9JyTdtvBO6x2llnRI1+gxwIyPqCKAn3THIKk=",
             Role = "Admin",
             IsActive = true,

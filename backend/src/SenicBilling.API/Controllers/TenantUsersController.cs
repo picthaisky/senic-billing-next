@@ -22,10 +22,6 @@ public class TenantUsersController : ControllerBase
         _dbContext = dbContext;
     }
 
-    private static bool IsReservedPlatformRole(string? role) =>
-        string.Equals(role?.Trim(), "SuperAdmin", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(role?.Trim(), "SystemAdmin", StringComparison.OrdinalIgnoreCase);
-
     private Guid GetTenantId() => User.GetTenantId();
 
     [HttpGet]
@@ -47,7 +43,7 @@ public class TenantUsersController : ControllerBase
     {
         var tenantId = GetTenantId();
 
-        if (IsReservedPlatformRole(req.Role) && !User.IsPlatformAdmin())
+        if (!PlatformRoles.MayAssign(User, tenantId, req.Role))
         {
             return Forbid();
         }
@@ -71,7 +67,7 @@ public class TenantUsersController : ControllerBase
             DisplayName = req.DisplayName,
             Email = req.Email,
             PasswordHash = HashPassword(req.Password),
-            Role = string.IsNullOrWhiteSpace(req.Role) ? "User" : req.Role.Trim(),
+            Role = PlatformRoles.Normalize(req.Role, "User"),
             IsActive = true,
             CreatedAt = DateTime.UtcNow
         };
@@ -92,12 +88,12 @@ public class TenantUsersController : ControllerBase
         
         if (user == null) return NotFound("User not found");
 
-        if (IsReservedPlatformRole(req.Role) && !User.IsPlatformAdmin())
+        if (!PlatformRoles.MayAssign(User, tenantId, req.Role))
         {
             return Forbid();
         }
         
-        user.Role = string.IsNullOrWhiteSpace(req.Role) ? user.Role : req.Role.Trim();
+        user.Role = PlatformRoles.Normalize(req.Role, user.Role);
         await _dbContext.SaveChangesAsync(ct);
 
         return Ok(new ApiResponse<object>(true, "อัปเดตสิทธิ์สำเร็จ", null));

@@ -30,9 +30,11 @@ test('Phase 21 TH/EN i18n resources have full parity including Checkout, Forgot/
     'settings.billingMonthly',
     'settings.billingYearly',
     'settings.methodPromptPay',
-    'settings.methodCard',
     'settings.methodBankTransfer',
-    'settings.cardTokenRequired',
+    'settings.paymentUnderReview',
+    'paymentCallback.reviewTitle',
+    'paymentCallback.reviewDesc',
+    'paymentCallback.statusReview',
     'settings.checkStatusBtn',
     'auth.forgotPasswordLink',
     'auth.signupLink',
@@ -42,6 +44,37 @@ test('Phase 21 TH/EN i18n resources have full parity including Checkout, Forgot/
   ]) {
     assert.ok(thKeys.includes(requiredKey), `Missing key ${requiredKey}`);
   }
+  // Card payment and payment links are switched off, so neither language offers them.
+  for (const key of ['settings.methodCard', 'settings.cardTokenLabel', 'printView.createPayLink']) {
+    assert.ok(!thKeys.includes(key), `${key} must not exist`);
+  }
+});
+
+test('Card payment and payment links are not offered, and a payment under review is explained', () => {
+  const read = (...parts) => fs.readFileSync(path.join(frontendSrc, ...parts), 'utf8');
+  const settingsSrc = read('components', 'settings', 'SettingsPage.tsx');
+  assert.doesNotMatch(settingsSrc, /cardToken/i);
+  assert.doesNotMatch(settingsSrc, /setPaymentMethod\('card'\)/);
+  assert.match(settingsSrc, /setPaymentMethod\('promptpay'\)/);
+  assert.match(settingsSrc, /setPaymentMethod\('bank_transfer'\)/);
+  // Free plans still send the value the API has always accepted for them.
+  assert.match(settingsSrc, /payableAmount <= 0 \? 'card' : paymentMethod/);
+  // Under review: the page stops polling and shows the message.
+  assert.match(settingsSrc, /\|\| checkoutPending\.underReview\) return;/);
+  assert.match(settingsSrc, /settings\.paymentUnderReview/);
+
+  assert.doesNotMatch(read('pages', 'DocumentPrintView.tsx'), /payment-link/);
+  assert.match(read('pages', 'PaymentCallbackPage.tsx'), /result\?\.underReview === true/);
+
+  // The document page and the PromptPay window too. An error is always shown as text.
+  const printView = read('pages', 'DocumentPrintView.tsx');
+  assert.match(printView, /canStillBePaid && !rawDoc\.underReview && \(\s*<button/);
+  assert.match(printView, /canStillBePaid && rawDoc\.underReview && \(/);
+  const modal = read('components', 'payments', 'PaymentModal.tsx');
+  assert.match(modal, /code === 'payment_under_review'/);
+  assert.match(modal, /setError\(getApiErrorMessage\(/);
+  assert.doesNotMatch(modal, /response\?\.data as string/);
+  assert.match(modal, /\/payments\/callback-status/);
 });
 
 test('Phase 21 SettingsPage implements Checkout Modal with BillingCycle, PromptPay QR polling & Bank Transfer', () => {

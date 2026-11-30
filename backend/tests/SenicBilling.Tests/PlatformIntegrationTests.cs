@@ -1344,18 +1344,25 @@ public partial class PlatformIntegrationTests
         await SeedTenantAsync(db, id: OwnerTenantId, username: "admin");
         await SetSnapshotAsync(db, active, "Active");
         await SetSnapshotAsync(db, expired, "Expired");
-        db.AppUsers.Add(new AppUser
-        {
-            Id = Guid.NewGuid(), TenantId = withoutEntitlement, Username = "root", DisplayName = "Root",
-            PasswordHash = PasswordHasher.HashPassword("pass-1234"), Role = "SuperAdmin", IsActive = true
-        });
+        db.AppUsers.AddRange(
+            new AppUser
+            {
+                Id = Guid.NewGuid(), TenantId = withoutEntitlement, Username = "misplaced", DisplayName = "Misplaced",
+                PasswordHash = PasswordHasher.HashPassword("pass-1234"), Role = "SuperAdmin", IsActive = true
+            },
+            new AppUser
+            {
+                Id = Guid.NewGuid(), TenantId = OwnerTenantId, Username = "root", DisplayName = "Root",
+                PasswordHash = PasswordHasher.HashPassword("pass-1234"), Role = "SuperAdmin", IsActive = true
+            });
         await db.SaveChangesAsync();
 
         Assert.Equal(403, await LoginStatusAsync(db, true, "none"));
         Assert.Equal(200, await LoginStatusAsync(db, true, "active"));
         Assert.Equal(403, await LoginStatusAsync(db, true, "expired"));
         Assert.Equal(200, await LoginStatusAsync(db, true, "admin")); // platform-owner tenant
-        Assert.Equal(200, await LoginStatusAsync(db, true, "root"));  // SuperAdmin role, as before
+        Assert.Equal(200, await LoginStatusAsync(db, true, "root"));
+        Assert.Equal(403, await LoginStatusAsync(db, true, "misplaced")); // the role counts only in the owner tenant
     }
 
     [Fact]

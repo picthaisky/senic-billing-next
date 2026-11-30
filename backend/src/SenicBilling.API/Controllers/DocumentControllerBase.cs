@@ -9,6 +9,7 @@ using SenicBilling.Domain.Enums;
 using SenicBilling.Domain.Interfaces;
 using SenicBilling.Infrastructure.Data;
 using SenicBilling.Infrastructure.Entitlements;
+using SenicBilling.Infrastructure.Payments;
 
 namespace SenicBilling.API.Controllers;
 
@@ -88,12 +89,11 @@ public abstract class DocumentControllerBase(
 
         if (doc.ViewedAt == null)
         {
-            doc.ViewedAt = DateTime.UtcNow;
-            if (doc.Status == DocumentStatus.Issued || doc.Status == DocumentStatus.Sent)
+            await DocumentPayments.ChangeAsync(dbContext, id, d =>
             {
-                doc.Status = DocumentStatus.Viewed;
-            }
-            await dbContext.SaveChangesAsync(ct);
+                DocumentPayments.SetViewed(d, DateTime.UtcNow);
+                return true;
+            }, ct);
         }
 
         return Ok(new ApiResponse<bool>(true, "บันทึกการเปิดอ่านสำเร็จ", true));
@@ -288,7 +288,7 @@ public abstract class DocumentControllerBase(
         if (doc is null)
             return NotFound(new ApiResponse<DocumentResponse>(false, "ไม่พบเอกสาร", null));
 
-        var userRole = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value ?? User.FindFirst("role")?.Value;
+        var userRole = SenicBilling.Infrastructure.Auth.PlatformRoles.EffectiveRole(User);
         bool isAdmin = userRole == "Admin" || userRole == "SystemAdmin";
 
         if (!isAdmin && doc.Status != DocumentStatus.Draft)

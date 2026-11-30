@@ -264,7 +264,7 @@ public class TaxInvoiceController(
         if (doc is null)
             return NotFound(new ApiResponse<DocumentResponse>(false, "ไม่พบใบกำกับภาษี", null));
 
-        var userRole = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value ?? User.FindFirst("role")?.Value;
+        var userRole = SenicBilling.Infrastructure.Auth.PlatformRoles.EffectiveRole(User);
         bool isAdmin = userRole == "Admin" || userRole == "SystemAdmin";
 
         if (!isAdmin && doc.Status != DocumentStatus.Draft)

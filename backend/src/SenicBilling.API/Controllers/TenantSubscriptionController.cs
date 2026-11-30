@@ -3,9 +3,12 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using SenicBilling.API.Extensions;
 using SenicBilling.Application.Interfaces;
+using SenicBilling.Application.Services;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Domain.Enums;
 using SenicBilling.Infrastructure.Data;
+using SenicBilling.Infrastructure.Entitlements;
+using SenicBilling.Infrastructure.Payments;
 using System.Security.Claims;
 using System.Text.Json;
 
@@ -14,8 +17,12 @@ namespace SenicBilling.API.Controllers;
 public class CheckoutRequest
 {
     public Guid PlanId { get; set; }
-    public string CardToken { get; set; } = string.Empty;
     public string BillingCycle { get; set; } = "Monthly";
+
+    /// <summary>
+    /// promptpay or bank_transfer for a paid plan. A free plan takes no payment and accepts any of
+    /// the known values. "card" is also what clients send for free plans, so it stays the default.
+    /// </summary>
     public string PaymentMethod { get; set; } = "card";
 }
 
@@ -26,6 +33,12 @@ public class TenantSubscriptionController : ControllerBase
     private readonly SenicBillingDbContext _dbContext;
     private readonly IPaymentService _paymentService;
     private readonly ILogger<TenantSubscriptionController> _logger;
+
+    private IEntitlementService Entitlements =>
+        EntitlementService.Resolve(HttpContext?.RequestServices, _dbContext);
+
+    private ChargeSettlementService Settlement =>
+        new(_dbContext, _paymentService, Entitlements, _logger);
 
     public TenantSubscriptionController(
         SenicBillingDbContext dbContext,
@@ -121,6 +134,10 @@ public class TenantSubscriptionController : ControllerBase
         var tenant = await _dbContext.Tenants.FirstOrDefaultAsync(t => t.Id == tenantId, ct);
         if (tenant == null) return NotFound("Tenant not found");
 
+        // No checkout, not even for a free plan, may start for (or lift) a suspended or inactive tenant.
+        if (await SubscriptionBilling.IsBlockedAsync(Entitlements, tenant, ct))
+            return TenantBlocked();
+
         var plan = await _dbContext.SubscriptionPlans.FirstOrDefaultAsync(p => p.Id == req.PlanId, ct);
         if (plan == null) return NotFound("Plan not found");
         if (!plan.IsActive)
@@ -154,7 +171,7 @@ public class TenantSubscriptionController : ControllerBase
 
             if (paymentMethod is not ("card" or "promptpay" or "bank_transfer"))
             {
-                return BadRequest(new { success = false, message = "ช่องทางชำระเงินไม่ถูกต้อง (รองรับ card, promptpay, bank_transfer)" });
+                return BadRequest(new { success = false, message = "ช่องทางชำระเงินไม่ถูกต้อง (รองรับ promptpay, bank_transfer)" });
             }
 
             var startDate = now;
@@ -179,13 +196,17 @@ public class TenantSubscriptionController : ControllerBase
                     CreatedAt = now
                 };
 
+                // Lock and read the tenant again: it may have been suspended since the check above.
+                _dbContext.ChangeTracker.Clear();
+                await using var transaction = await SubscriptionBilling.BeginAsync(_dbContext, ct);
+                await SubscriptionBilling.LockTenantAsync(_dbContext, tenantId, ct);
+                tenant = await _dbContext.Tenants.FirstAsync(t => t.Id == tenantId, ct);
+                if (await SubscriptionBilling.IsBlockedAsync(Entitlements, tenant, ct))
+                    return TenantBlocked();
+
                 _dbContext.TenantSubscriptions.Add(subscription);
                 var oldPlanId = tenant.CurrentPlanId;
-                tenant.SubscriptionStatus = "Active";
-                tenant.IsActive = true;
-                tenant.CurrentPlanId = plan.Id;
-                tenant.SubscriptionValidUntil = endDate;
-                tenant.UpdatedAt = now;
+                SubscriptionBilling.ApplyPlan(tenant, subscription, SubscriptionBilling.Active, now);
 
                 _dbContext.AuditLogs.Add(new AuditLog
                 {
@@ -201,6 +222,8 @@ public class TenantSubscriptionController : ControllerBase
                 });
 
                 await _dbContext.SaveChangesAsync(ct);
+                if (transaction is not null)
+                    await transaction.CommitAsync(ct);
 
                 return Ok(new
                 {
@@ -213,6 +236,19 @@ public class TenantSubscriptionController : ControllerBase
                     billingCycle,
                     amount = 0m,
                     validUntil = tenant.SubscriptionValidUntil
+                });
+            }
+
+            // Card payment is switched off until it can be confirmed safely. This is before any
+            // call to the payment gateway, so no card is ever charged.
+            if (paymentMethod == "card")
+            {
+                return BadRequest(new
+                {
+                    success = false,
+                    code = "card_payment_unavailable",
+                    message = "ขณะนี้ยังไม่รองรับการชำระด้วยบัตร กรุณาเลือก PromptPay หรือโอนเงิน " +
+                              "(Card payment is not available. Please use PromptPay or bank transfer.)"
                 });
             }
 
@@ -235,6 +271,7 @@ public class TenantSubscriptionController : ControllerBase
                     Status = "Pending",
                     PaymentMethod = "promptpay",
                     OmiseChargeId = chargeId,
+                    ChargedAmountSatang = GatewayCharges.ToSatang(chargeAmount),
                     CreatedAt = now
                 };
 
@@ -269,7 +306,6 @@ public class TenantSubscriptionController : ControllerBase
             }
 
             // 3) Paid plans: Bank transfer invoice request (Pending until Super Admin marks paid)
-            if (paymentMethod == "bank_transfer")
             {
                 var subscriptionId = Guid.NewGuid();
                 var bankRef = "BANK-" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
@@ -316,77 +352,6 @@ public class TenantSubscriptionController : ControllerBase
                     planName = plan.Name
                 });
             }
-
-            // 4) Paid plans: Credit/Debit card checkout (requires real Omise CardToken)
-            if (string.IsNullOrWhiteSpace(req.CardToken))
-            {
-                return BadRequest(new
-                {
-                    success = false,
-                    message = "แพ็กเกจแบบมีค่าบริการต้องระบุ CardToken หรือเลือกชำระผ่าน PromptPay / โอนเงิน"
-                });
-            }
-
-            var customerId = await _paymentService.CreateCustomerAsync(
-                tenant.Email ?? "no-email@example.com",
-                $"Tenant: {tenant.CompanyName}",
-                req.CardToken);
-
-            var cardChargeId = await _paymentService.CreateCardChargeAsync(
-                chargeAmount,
-                customerId,
-                tenant.Id.ToString());
-
-            var paidSub = new TenantSubscription
-            {
-                Id = Guid.NewGuid(),
-                TenantId = tenant.Id,
-                PlanId = plan.Id,
-                BillingCycle = billingCycle,
-                StartDate = startDate,
-                EndDate = endDate,
-                Status = "Active",
-                PaymentMethod = "card",
-                OmiseChargeId = cardChargeId,
-                CreatedAt = now
-            };
-
-            _dbContext.TenantSubscriptions.Add(paidSub);
-
-            var previousPlanId = tenant.CurrentPlanId;
-            tenant.SubscriptionStatus = "Active";
-            tenant.IsActive = true;
-            tenant.CurrentPlanId = plan.Id;
-            tenant.SubscriptionValidUntil = paidSub.EndDate;
-            tenant.UpdatedAt = now;
-
-            _dbContext.AuditLogs.Add(new AuditLog
-            {
-                Id = Guid.NewGuid(),
-                TenantId = tenant.Id,
-                Username = username,
-                Action = "CheckoutSubscriptionPlan",
-                EntityName = "TenantSubscription",
-                EntityId = paidSub.Id.ToString(),
-                OldValues = JsonSerializer.Serialize(new { PlanId = previousPlanId }),
-                NewValues = JsonSerializer.Serialize(new { PlanId = plan.Id, PlanName = plan.Name, BillingCycle = billingCycle, Amount = chargeAmount, ChargeId = cardChargeId }),
-                Timestamp = now
-            });
-
-            await _dbContext.SaveChangesAsync(ct);
-
-            return Ok(new
-            {
-                success = true,
-                requiresPayment = false,
-                status = "Active",
-                subscriptionId = paidSub.Id,
-                chargeId = cardChargeId,
-                planName = plan.Name,
-                billingCycle,
-                amount = chargeAmount,
-                validUntil = tenant.SubscriptionValidUntil
-            });
         }
         catch (Exception ex)
         {
@@ -395,39 +360,40 @@ public class TenantSubscriptionController : ControllerBase
         }
     }
 
+    private ObjectResult TenantBlocked() =>
+        StatusCode(StatusCodes.Status403Forbidden,
+            new { success = false, code = "tenant_blocked", message = EntitlementMessages.TenantSuspended });
+
     [HttpGet("status/{subscriptionId:guid}")]
     public async Task<IActionResult> GetCheckoutStatus(Guid subscriptionId, CancellationToken ct)
     {
-        var tenantIdString = User.FindFirst("tenantId")?.Value;
-        if (!Guid.TryParse(tenantIdString, out var tenantId))
+        if (!User.TryGetTenantId(out var tenantId))
             return Unauthorized();
 
-        var sub = await _dbContext.TenantSubscriptions
-            .Include(s => s.Tenant)
-            .Include(s => s.Plan)
-            .FirstOrDefaultAsync(s => s.Id == subscriptionId && s.TenantId == tenantId, ct);
-
+        var sub = await FindSubscriptionAsync(subscriptionId, tenantId, ct);
         if (sub is null)
             return NotFound(new { success = false, message = "ไม่พบรายการสมัครแพ็กเกจ" });
 
-        if (string.Equals(sub.Status, "Pending", StringComparison.OrdinalIgnoreCase) &&
-            !string.IsNullOrWhiteSpace(sub.OmiseChargeId) &&
-            sub.OmiseChargeId.StartsWith("chrg_", StringComparison.Ordinal))
+        if (string.Equals(sub.Status, SubscriptionBilling.Pending, StringComparison.OrdinalIgnoreCase) &&
+            GatewayCharges.IsValidChargeId(sub.OmiseChargeId))
         {
-            var paid = await _paymentService.VerifyChargeAsync(sub.OmiseChargeId);
-            if (paid && sub.Tenant is not null)
-            {
-                ActivatePendingSubscription(sub.Tenant, sub, "OmiseStatusPoll");
-                await _dbContext.SaveChangesAsync(ct);
-            }
+            // Same code as the webhook, so both together still apply the charge once.
+            await Settlement.SettleSubscriptionAsync(sub.OmiseChargeId, "OmiseStatusPoll", ct);
+            sub = await FindSubscriptionAsync(subscriptionId, tenantId, ct) ?? sub;
         }
 
-        var isCompleted = sub.Status is "Active" or "Paid";
+        var isCompleted = sub.Status is SubscriptionBilling.Active or SubscriptionBilling.Paid;
+        var underReview = !isCompleted && sub.OmiseChargeId is not null &&
+            await _dbContext.GatewayChargeRecords.AsNoTracking().AnyAsync(
+                r => r.ChargeId == sub.OmiseChargeId && r.Outcome == GatewayChargeRecord.OutcomeNeedsReview, ct);
+
         return Ok(new
         {
             success = true,
             status = sub.Status,
             isPaid = isCompleted,
+            // The payment was received but Finance must check it: the customer must not pay again.
+            underReview,
             subscriptionId = sub.Id,
             planId = sub.PlanId,
             planName = sub.Plan?.Name,
@@ -436,178 +402,40 @@ public class TenantSubscriptionController : ControllerBase
         });
     }
 
-    private void ActivatePendingSubscription(Tenant tenant, TenantSubscription subscription, string actor)
-    {
-        var now = DateTime.UtcNow;
-        var extensionMonths = string.Equals(subscription.BillingCycle, "Yearly", StringComparison.OrdinalIgnoreCase) ? 12 : 1;
-        var baseDate = tenant.SubscriptionValidUntil.HasValue && tenant.SubscriptionValidUntil.Value > now
-            ? tenant.SubscriptionValidUntil.Value
-            : now;
-        var newValidUntil = baseDate.AddMonths(extensionMonths);
+    private Task<TenantSubscription?> FindSubscriptionAsync(Guid subscriptionId, Guid tenantId, CancellationToken ct) =>
+        _dbContext.TenantSubscriptions
+            .AsNoTracking()
+            .Include(s => s.Tenant)
+            .Include(s => s.Plan)
+            .FirstOrDefaultAsync(s => s.Id == subscriptionId && s.TenantId == tenantId, ct);
 
-        subscription.StartDate = now;
-        subscription.EndDate = newValidUntil;
-        subscription.Status = "Active";
-        subscription.UpdatedAt = now;
-
-        var oldPlanId = tenant.CurrentPlanId;
-        tenant.CurrentPlanId = subscription.PlanId;
-        tenant.SubscriptionValidUntil = newValidUntil;
-        tenant.SubscriptionStatus = "Active";
-        tenant.IsActive = true;
-        tenant.UpdatedAt = now;
-
-        _dbContext.AuditLogs.Add(new AuditLog
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenant.Id,
-            Username = actor,
-            Action = "RenewSubscriptionWebhook",
-            EntityName = "Tenant",
-            EntityId = tenant.Id.ToString(),
-            OldValues = JsonSerializer.Serialize(new { PlanId = oldPlanId }),
-            NewValues = JsonSerializer.Serialize(new { PlanId = tenant.CurrentPlanId, SubscriptionValidUntil = newValidUntil, Status = "Active" }),
-            Timestamp = now
-        });
-    }
-
+    /// <summary>
+    /// Called by Omise without a login. The body only says that a charge may have changed: the
+    /// charge is read from Omise, and the subscription is the one Billing created that charge for.
+    /// </summary>
     [HttpPost("webhook/omise")]
     [AllowAnonymous]
     public async Task<IActionResult> OmiseWebhook([FromBody] JsonElement payload, CancellationToken ct = default)
     {
+        var chargeId = GatewayCharges.CompletedChargeId(payload);
+        if (chargeId is null)
+            return Ok(new { received = true }); // another event, or no usable charge id: nothing to do
+
         try
         {
-            if (payload.ValueKind != JsonValueKind.Object)
-                return BadRequest();
+            var result = await Settlement.SettleSubscriptionAsync(chargeId, "OmiseWebhook", ct);
+            _logger.LogInformation(
+                "Omise subscription webhook for charge {ChargeId}: {Outcome}", chargeId, result.Outcome);
 
-            if (!payload.TryGetProperty("key", out var keyEl))
-                return Ok(new { received = true });
-
-            var key = keyEl.GetString();
-            if (key == "charge.complete" && payload.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
-            {
-                var status = data.TryGetProperty("status", out var statusEl) ? statusEl.GetString() : null;
-                var chargeId = data.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
-                _logger.LogInformation("Omise subscription webhook received. Status: {Status}, ChargeId: {ChargeId}", status, chargeId);
-
-                if (!string.IsNullOrWhiteSpace(chargeId))
-                {
-                    var isValid = await _paymentService.VerifyChargeAsync(chargeId);
-                    if (!isValid)
-                    {
-                        _logger.LogWarning("Rejected unverified Omise subscription webhook for ChargeId {ChargeId}", chargeId);
-                        return BadRequest(new { message = "Invalid or unverified Omise charge" });
-                    }
-                }
-
-                if (string.Equals(status, "successful", StringComparison.OrdinalIgnoreCase))
-                {
-                    Guid tenantId = Guid.Empty;
-                    Guid subscriptionId = Guid.Empty;
-
-                    if (data.TryGetProperty("description", out var descEl))
-                    {
-                        var desc = descEl.GetString();
-                        if (!string.IsNullOrWhiteSpace(desc))
-                        {
-                            if (desc.StartsWith("SUB:", StringComparison.OrdinalIgnoreCase))
-                            {
-                                var parts = desc.Split(':');
-                                if (parts.Length >= 2) Guid.TryParse(parts[1], out tenantId);
-                                if (parts.Length >= 3) Guid.TryParse(parts[2], out subscriptionId);
-                            }
-                            else
-                            {
-                                Guid.TryParse(desc, out tenantId);
-                            }
-                        }
-                    }
-
-                    if (tenantId == Guid.Empty &&
-                        data.TryGetProperty("metadata", out var metaEl) &&
-                        metaEl.ValueKind == JsonValueKind.Object)
-                    {
-                        if (metaEl.TryGetProperty("tenantId", out var metaTenantEl))
-                            Guid.TryParse(metaTenantEl.GetString(), out tenantId);
-                        if (metaEl.TryGetProperty("subscriptionId", out var metaSubEl))
-                            Guid.TryParse(metaSubEl.GetString(), out subscriptionId);
-                    }
-
-                    TenantSubscription? matchedSub = null;
-                    if (subscriptionId != Guid.Empty)
-                    {
-                        matchedSub = await _dbContext.TenantSubscriptions
-                            .Include(s => s.Tenant)
-                            .FirstOrDefaultAsync(s => s.Id == subscriptionId, ct);
-                    }
-                    else if (!string.IsNullOrWhiteSpace(chargeId))
-                    {
-                        matchedSub = await _dbContext.TenantSubscriptions
-                            .Include(s => s.Tenant)
-                            .FirstOrDefaultAsync(s => s.OmiseChargeId == chargeId, ct);
-                    }
-
-                    if (matchedSub is not null && tenantId == Guid.Empty)
-                        tenantId = matchedSub.TenantId;
-
-                    if (tenantId != Guid.Empty)
-                    {
-                        var tenant = matchedSub?.Tenant ?? await _dbContext.Tenants.FirstOrDefaultAsync(t => t.Id == tenantId, ct);
-                        if (tenant != null)
-                        {
-                            if (matchedSub is not null)
-                            {
-                                ActivatePendingSubscription(tenant, matchedSub, "OmiseWebhook");
-                            }
-                            else
-                            {
-                                var baseDate = tenant.SubscriptionValidUntil.HasValue && tenant.SubscriptionValidUntil.Value > DateTime.UtcNow
-                                    ? tenant.SubscriptionValidUntil.Value
-                                    : DateTime.UtcNow;
-                                var newValidUntil = baseDate.AddMonths(1);
-
-                                tenant.SubscriptionValidUntil = newValidUntil;
-                                tenant.SubscriptionStatus = "Active";
-                                tenant.IsActive = true;
-                                tenant.UpdatedAt = DateTime.UtcNow;
-
-                                var latestSub = await _dbContext.TenantSubscriptions
-                                    .Where(s => s.TenantId == tenantId)
-                                    .OrderByDescending(s => s.EndDate)
-                                    .FirstOrDefaultAsync(ct);
-
-                                if (latestSub != null)
-                                {
-                                    latestSub.EndDate = newValidUntil;
-                                    latestSub.Status = "Active";
-                                    latestSub.UpdatedAt = DateTime.UtcNow;
-                                }
-
-                                _dbContext.AuditLogs.Add(new AuditLog
-                                {
-                                    Id = Guid.NewGuid(),
-                                    TenantId = tenant.Id,
-                                    Username = "OmiseWebhook",
-                                    Action = "RenewSubscriptionWebhook",
-                                    EntityName = "Tenant",
-                                    EntityId = tenant.Id.ToString(),
-                                    NewValues = JsonSerializer.Serialize(new { SubscriptionValidUntil = newValidUntil, Status = "Active" }),
-                                    Timestamp = DateTime.UtcNow
-                                });
-                            }
-
-                            await _dbContext.SaveChangesAsync(ct);
-                        }
-                    }
-                }
-            }
-
-            return Ok(new { received = true });
+            return result.Outcome == ChargeSettlement.RetryLater
+                ? StatusCode(StatusCodes.Status503ServiceUnavailable, new { received = false })
+                : Ok(new { received = true });
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error processing Omise subscription webhook");
-            return BadRequest();
+            // Nothing was saved, so it is safe for Omise to send the event again.
+            _logger.LogError(ex, "Error processing Omise subscription webhook for charge {ChargeId}", chargeId);
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { received = false });
         }
     }
 }

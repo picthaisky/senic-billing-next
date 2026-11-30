@@ -45,17 +45,13 @@ public class Phase14ProductionHardeningTests
         }
     }
 
-    private sealed class EmptyLinkPaymentService : IPaymentService
+    private sealed class StubPaymentService : IPaymentService
     {
         public Task<(string ChargeId, string QrCodeUrl)> CreatePromptPayChargeAsync(decimal amount, string referenceId, string returnUrl = "")
             => Task.FromResult(("chrg_test", "https://example.test/qr.png"));
 
-        public Task<string> CreatePaymentLinkAsync(decimal amount, string title, string description, string referenceId)
-            => Task.FromResult(string.Empty);
-
-        public Task<bool> VerifyChargeAsync(string chargeId) => Task.FromResult(true);
-        public Task<string> CreateCustomerAsync(string email, string description, string cardToken) => Task.FromResult("cust_test");
-        public Task<string> CreateCardChargeAsync(decimal amount, string customerId, string referenceId) => Task.FromResult("chrg_card");
+        public Task<PaymentChargeLookup> GetChargeAsync(string chargeId, CancellationToken ct = default) =>
+            Task.FromResult(PaymentChargeLookup.Unavailable);
     }
 
     private sealed class RecordingLineNotifyService : ILineNotifyService
@@ -270,7 +266,7 @@ public class Phase14ProductionHardeningTests
         var services = new ServiceCollection();
         services.AddDbContext<SenicBillingDbContext>(o => o.UseInMemoryDatabase(dbName));
         services.AddSingleton<IEmailService>(emailService);
-        services.AddSingleton<IPaymentService>(new EmptyLinkPaymentService());
+        services.AddSingleton<IPaymentService>(new StubPaymentService());
         services.AddSingleton<ILineNotifyService>(lineService);
         services.AddSingleton<IConfiguration>(config);
         using var provider = services.BuildServiceProvider();

@@ -20,10 +20,8 @@ interface AuthMeUser {
 }
 
 function hasPlatformAdminPrivilege(user?: AuthMeUser | null): boolean {
-  if (!user) return false;
-  if (user.isPlatformAdmin) return true;
-  if (user.role === 'SuperAdmin' || user.role === 'SystemAdmin') return true;
-  return user.role === 'Admin' && user.tenantId === '00000000-0000-0000-0000-000000000001';
+  // Only the API decides: a role alone means nothing outside the platform-owner tenant.
+  return user?.isPlatformAdmin === true;
 }
 
 function App() {

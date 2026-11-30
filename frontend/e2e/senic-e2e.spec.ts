@@ -415,7 +415,7 @@ test('Login, Dashboard Top Spenders, Platform Announcement, Invoice Form, Audit 
   // 1. Login -> Dashboard
   await page.goto('/login');
   await page.getByPlaceholder('admin').fill('admin');
-  await page.locator('input[type="password"]').fill('admin123');
+  await page.locator('input[type="password"]').fill('e2e-test-password');
   await page.getByRole('button', { name: 'เข้าสู่ระบบ' }).click();
 
   await expect(page).toHaveURL(/\/dashboard$/);
@@ -657,7 +657,7 @@ test('Mobile viewport (390x844) renders responsive navigation, non-overlapping A
 
   await page.goto('/login');
   await page.getByPlaceholder('admin').fill('admin');
-  await page.locator('input[type="password"]').fill('admin123');
+  await page.locator('input[type="password"]').fill('e2e-test-password');
   await page.getByRole('button', { name: 'เข้าสู่ระบบ' }).click();
   await expect(page).toHaveURL(/\/dashboard/);
 
@@ -710,3 +710,117 @@ test('Mobile viewport (390x844) renders responsive navigation, non-overlapping A
   expect(pageErrors).toEqual([]);
 });
 
+for (const { language, pay, notice } of [
+  { language: 'th', pay: 'สแกนชำระเงิน (PromptPay)', notice: 'ได้รับเงินแล้ว อยู่ระหว่างตรวจสอบ' },
+  { language: 'en', pay: 'Pay Online (PromptPay)', notice: 'Payment Received, Being Checked' },
+]) {
+  test(`A customer whose document payment is under review is not asked to pay again (${language}) E2E`, async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    await page.addInitScript((value) => {
+      localStorage.setItem('senic-locale-storage', JSON.stringify({ state: { language: value }, version: 0 }));
+    }, language);
+    await setupApiMocks(page);
+
+    const state = { status: 'Sent', underReview: false, refuse: null as null | { status: number; body: unknown } };
+    const calls = { charges: 0, checks: 0 };
+    const json = (body: unknown, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(body) });
+
+    await page.route('**/api/documents/doc-review/public', (route) =>
+      route.fulfill(
+        json({
+          success: true,
+          data: {
+            document: {
+              id: 'doc-review',
+              documentType: 'TaxInvoice',
+              documentNumber: 'INV-REVIEW',
+              status: state.status,
+              grandTotal: 990,
+              lines: [],
+            },
+            companyName: 'Shop',
+            underReview: state.underReview,
+          },
+        }),
+      ),
+    );
+    await page.route('**/api/payments/doc-review/promptpay', (route) => {
+      calls.charges += 1;
+      return route.fulfill(
+        state.refuse
+          ? json(state.refuse.body, state.refuse.status)
+          : json({ chargeId: 'chrg_e2e', qrCodeUrl: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=', amount: 990 }),
+      );
+    });
+    await page.route('**/api/payments/callback-status**', (route) => {
+      calls.checks += 1;
+      return route.fulfill(json({ success: true, status: state.status, underReview: state.underReview, isPaid: false }));
+    });
+
+    const payButton = page.getByRole('button', { name: pay });
+    const qr = page.getByAltText('PromptPay QR Code');
+
+    // 1. The payment goes to review while the QR code is open: the code disappears and the notice appears.
+    await page.clock.install();
+    await page.goto('/print/doc-review');
+    await page.clock.runFor(1000);
+    await payButton.click();
+    await page.clock.runFor(1000);
+    await expect(qr).toBeVisible();
+    await page.clock.runFor(6000);
+    await expect.poll(() => calls.checks).toBe(1);
+    await expect(qr).toBeVisible();
+    state.underReview = true;
+    await page.clock.runFor(6000);
+    await expect(page.getByText(notice).first()).toBeVisible();
+    await expect(qr).toHaveCount(0);
+    await expect(payButton).toHaveCount(0);
+    const checks = calls.checks;
+    await page.clock.runFor(20_000);
+    expect(calls).toEqual({ charges: 1, checks }); // no more checks, and no second charge
+
+    // 2. After a reload there is still no way to pay.
+    await page.goto('/print/doc-review');
+    await page.clock.runFor(1000);
+    await expect(page.getByText(notice)).toBeVisible();
+    await expect(payButton).toHaveCount(0);
+
+    // 3. The page was opened before the review: the API refuses, and the same notice appears.
+    state.underReview = false;
+    state.refuse = { status: 409, body: { success: false, code: 'payment_under_review', message: 'server text' } };
+    await page.goto('/print/doc-review');
+    await page.clock.runFor(1000);
+    await payButton.click();
+    await page.clock.runFor(1000);
+    await expect(page.getByText(notice)).toBeVisible();
+    await expect(qr).toHaveCount(0);
+    expect(calls.charges).toBe(2);
+
+    // 4. Any other error that is not plain text is shown as text too.
+    state.refuse = { status: 400, body: { title: 'Bad Request', errors: { documentId: ['bad'] } } };
+    await page.goto('/print/doc-review');
+    await page.clock.runFor(1000);
+    await payButton.click();
+    await page.clock.runFor(1000);
+    await expect(page.locator('.layout-payment-modal-retry')).toBeVisible();
+
+    // 5. Paid while the QR code is open, without any live event: the page shows it and loads again.
+    state.refuse = null;
+    await page.goto('/print/doc-review');
+    await page.clock.runFor(1000);
+    await payButton.click();
+    await page.clock.runFor(1000);
+    await expect(qr).toBeVisible();
+    state.status = 'Paid';
+    await page.clock.runFor(6000);
+    await expect(qr).toHaveCount(0);
+    await expect(page.locator('.layout-payment-modal')).toBeVisible();
+    await page.clock.runFor(4000);
+    await expect(page.locator('.layout-payment-modal')).toHaveCount(0);
+    await page.clock.runFor(1000);
+    await expect(payButton).toHaveCount(0);
+
+    expect(pageErrors).toEqual([]);
+  });
+}

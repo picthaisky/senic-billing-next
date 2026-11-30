@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Building2, Mail, Phone, MapPin, Save, Bell, BellOff, Send, Languages, Crown, CheckCircle2, Upload, Image as ImageIcon, Loader2, QrCode, CreditCard, Landmark, X } from 'lucide-react';
+import { Building2, Mail, Phone, MapPin, Save, Bell, BellOff, Send, Languages, Crown, CheckCircle2, Upload, Image as ImageIcon, Loader2, QrCode, Landmark, X } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
 import { usePushNotifications } from '../../hooks/usePushNotifications';
 import { useTranslation } from 'react-i18next';
@@ -50,8 +50,7 @@ export default function SettingsPage() {
   const [subscription, setSubscription] = useState<SubscriptionData | null>(null);
   const [checkoutPlan, setCheckoutPlan] = useState<SubscriptionData['availablePlans'][number] | null>(null);
   const [billingCycle, setBillingCycle] = useState<'Monthly' | 'Yearly'>('Monthly');
-  const [paymentMethod, setPaymentMethod] = useState<'promptpay' | 'card' | 'bank_transfer'>('promptpay');
-  const [cardTokenInput, setCardTokenInput] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<'promptpay' | 'bank_transfer'>('promptpay');
   const [checkoutPending, setCheckoutPending] = useState<{
     subscriptionId: string;
     paymentMethod: string;
@@ -59,6 +58,7 @@ export default function SettingsPage() {
     chargeId: string;
     amount: number;
     planName: string;
+    underReview?: boolean;
   } | null>(null);
   const [isCheckingStatus, setIsCheckingStatus] = useState(false);
   const pushNotifications = usePushNotifications();
@@ -150,7 +150,6 @@ export default function SettingsPage() {
     setCheckoutPlan(plan);
     setBillingCycle('Monthly');
     setPaymentMethod('promptpay');
-    setCardTokenInput('');
     setCheckoutPending(null);
   };
 
@@ -163,6 +162,9 @@ export default function SettingsPage() {
         setCheckoutPending(null);
         setCheckoutPlan(null);
         alert(t('settings.upgradePlanSuccess', { planName }));
+      } else if (res.data?.underReview) {
+        // Received but not applied: stop asking, and tell the customer not to pay again.
+        setCheckoutPending((current) => (current ? { ...current, underReview: true } : current));
       }
     } catch {
       // Keep waiting cleanly on temporary network hiccups
@@ -172,7 +174,7 @@ export default function SettingsPage() {
   }, [fetchSubscription, t]);
 
   useEffect(() => {
-    if (!checkoutPending || checkoutPending.paymentMethod !== 'promptpay') return;
+    if (!checkoutPending || checkoutPending.paymentMethod !== 'promptpay' || checkoutPending.underReview) return;
     const timer = window.setInterval(() => {
       void handleCheckCheckoutStatus(checkoutPending.subscriptionId, checkoutPending.planName);
     }, 5000);
@@ -185,17 +187,12 @@ export default function SettingsPage() {
       ? checkoutPlan.yearlyPrice
       : checkoutPlan.monthlyPrice;
 
-    if (payableAmount > 0 && paymentMethod === 'card' && !cardTokenInput.trim()) {
-      alert(t('settings.cardTokenRequired'));
-      return;
-    }
-
     try {
       setIsUpgradingPlan(checkoutPlan.id);
       const res = await apiClient.post('/subscriptions/checkout', {
         planId: checkoutPlan.id,
-        cardToken: paymentMethod === 'card' ? cardTokenInput.trim() : '',
         billingCycle,
+        // A free plan takes no payment; the API accepts 'card' only there.
         paymentMethod: payableAmount <= 0 ? 'card' : paymentMethod,
       });
 
@@ -720,7 +717,23 @@ export default function SettingsPage() {
 
             {checkoutPending ? (
               <div className="space-y-4 text-center">
-                {checkoutPending.paymentMethod === 'promptpay' ? (
+                {checkoutPending.underReview ? (
+                  <div className="space-y-4">
+                    <div role="status" className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-800">
+                      {t('settings.paymentUnderReview', { reference: checkoutPending.chargeId })}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCheckoutPlan(null);
+                        setCheckoutPending(null);
+                      }}
+                      className="btn btn-primary w-full"
+                    >
+                      {t('settings.closeModal')}
+                    </button>
+                  </div>
+                ) : checkoutPending.paymentMethod === 'promptpay' ? (
                   <>
                     <p className="text-sm text-[var(--color-text-secondary)]">
                       {t('settings.promptPayScanHint')}
@@ -828,14 +841,6 @@ export default function SettingsPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setPaymentMethod('card')}
-                        className={`w-full p-3 rounded-xl border flex items-center gap-3 text-sm ${paymentMethod === 'card' ? 'border-[var(--color-primary)] bg-[var(--color-primary-50)]/40 font-semibold' : 'border-[var(--color-border)]'}`}
-                      >
-                        <CreditCard size={18} className="text-[var(--color-primary)]" />
-                        <span>{t('settings.methodCard')}</span>
-                      </button>
-                      <button
-                        type="button"
                         onClick={() => setPaymentMethod('bank_transfer')}
                         className={`w-full p-3 rounded-xl border flex items-center gap-3 text-sm ${paymentMethod === 'bank_transfer' ? 'border-[var(--color-primary)] bg-[var(--color-primary-50)]/40 font-semibold' : 'border-[var(--color-border)]'}`}
                       >
@@ -843,21 +848,6 @@ export default function SettingsPage() {
                         <span>{t('settings.methodBankTransfer')}</span>
                       </button>
                     </div>
-
-                    {paymentMethod === 'card' && (
-                      <div>
-                        <label className="block text-xs font-medium mb-1 text-[var(--color-text-secondary)]">
-                          {t('settings.cardTokenLabel')}
-                        </label>
-                        <input
-                          type="text"
-                          value={cardTokenInput}
-                          onChange={(e) => setCardTokenInput(e.target.value)}
-                          placeholder={t('settings.cardTokenPlaceholder')}
-                          className="input-field"
-                        />
-                      </div>
-                    )}
                   </div>
                 )}
 

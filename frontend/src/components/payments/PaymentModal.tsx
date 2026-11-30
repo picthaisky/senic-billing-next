@@ -1,11 +1,14 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { X, CheckCircle, Clock } from 'lucide-react';
 import { useAppSystem } from '../../hooks/useAppSystem';
 import { signalRClient } from '../../services/signalrClient';
 import { apiClient } from '../../services/apiClient';
+import { getApiErrorMessage } from '../../utils/errorUtils';
 import axios from 'axios';
+
+const STATUS_CHECK_MS = 5000;
 
 interface PaymentModalProps {
   documentId: string;
@@ -14,6 +17,8 @@ interface PaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  /** A payment was received and is being checked, so the document must not be paid again. */
+  onUnderReview?: () => void;
 }
 
 type PaymentReceivedEvent = {
@@ -25,14 +30,40 @@ type SignalRConnectionLike = {
   off: (eventName: string, handler: (data: PaymentReceivedEvent) => void) => void;
 };
 
-export default function PaymentModal({ documentId, documentNumber, amount, isOpen, onClose, onSuccess }: PaymentModalProps) {
+export default function PaymentModal({ documentId, documentNumber, amount, isOpen, onClose, onSuccess, onUnderReview }: PaymentModalProps) {
   const { t, i18n } = useTranslation();
   const [qrCodeUrl, setQrCodeUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPaid, setIsPaid] = useState(false);
+  const [underReview, setUnderReview] = useState(false);
 
   const { isConnected } = useAppSystem();
+
+  // The parent passes new functions on every render. Keeping them here does not restart the checks below.
+  const callbacks = useRef({ onClose, onSuccess, onUnderReview });
+  useEffect(() => {
+    callbacks.current = { onClose, onSuccess, onUnderReview };
+  }, [onClose, onSuccess, onUnderReview]);
+
+  // The live event and the status check can both report the payment: only the first one counts.
+  const finished = useRef(false);
+
+  const showPaid = useCallback(() => {
+    if (finished.current) return;
+    finished.current = true;
+    setIsPaid(true);
+    window.setTimeout(() => {
+      callbacks.current.onSuccess();
+      callbacks.current.onClose();
+    }, 3000); // close after 3 seconds showing success
+  }, []);
+
+  const showUnderReview = useCallback(() => {
+    setUnderReview(true);
+    setQrCodeUrl(null);
+    callbacks.current.onUnderReview?.();
+  }, []);
 
   const createCharge = useCallback(async () => {
     setLoading(true);
@@ -42,24 +73,56 @@ export default function PaymentModal({ documentId, documentNumber, amount, isOpe
       setQrCodeUrl(res.data.qrCodeUrl);
     } catch (err: unknown) {
       console.error(err);
-      if (axios.isAxiosError(err)) {
-        setError((err.response?.data as string | undefined) || t('paymentModal.createError'));
+      if (axios.isAxiosError(err) && err.response?.data?.code === 'payment_under_review') {
+        showUnderReview();
       } else {
-        setError(t('paymentModal.createError'));
+        setError(getApiErrorMessage(err, t('paymentModal.createError')));
       }
     } finally {
       setLoading(false);
     }
-  }, [documentId, t]);
+  }, [documentId, t, showUnderReview]);
 
   // Create Charge when modal opens
   useEffect(() => {
-    if (!isOpen || !documentId || qrCodeUrl || isPaid) return;
+    if (!isOpen || !documentId || qrCodeUrl || isPaid || underReview) return;
     const timer = window.setTimeout(() => {
       void createCharge();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [isOpen, documentId, qrCodeUrl, isPaid, createCharge]);
+  }, [isOpen, documentId, qrCodeUrl, isPaid, underReview, createCharge]);
+
+  // A customer who is not signed in gets no live event, and a payment under review sends none.
+  // The next check starts only after the last one has finished.
+  useEffect(() => {
+    if (!isOpen || !documentId || !qrCodeUrl || isPaid || underReview) return;
+    let stopped = false;
+    let timer = 0;
+
+    const check = async () => {
+      try {
+        const res = await apiClient.get('/payments/callback-status', { params: { documentId } });
+        if (stopped) return;
+        if (res.data?.status === 'Paid') {
+          showPaid();
+          return;
+        }
+        if (res.data?.underReview === true) {
+          showUnderReview();
+          return;
+        }
+      } catch {
+        // Not important: the next check tries again.
+      }
+      if (!stopped) timer = window.setTimeout(() => void check(), STATUS_CHECK_MS);
+    };
+
+    timer = window.setTimeout(() => void check(), STATUS_CHECK_MS);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, documentId, qrCodeUrl, isPaid, underReview, showPaid, showUnderReview]);
 
   // Listen to SignalR Event for Payment Success
   useEffect(() => {
@@ -69,11 +132,7 @@ export default function PaymentModal({ documentId, documentNumber, amount, isOpe
     // In our implementation, we'll register a direct listener to the HubConnection
     const handlePaymentReceived = (data: PaymentReceivedEvent) => {
       if (data.documentId === documentId) {
-        setIsPaid(true);
-        setTimeout(() => {
-          onSuccess();
-          onClose();
-        }, 3000); // close after 3 seconds showing success
+        showPaid();
       }
     };
 
@@ -88,7 +147,7 @@ export default function PaymentModal({ documentId, documentNumber, amount, isOpe
         conn.off('PaymentReceived', handlePaymentReceived);
       }
     };
-  }, [isOpen, documentId, onSuccess, onClose]);
+  }, [isOpen, documentId, showPaid]);
 
   if (!isOpen) return null;
 
@@ -132,6 +191,12 @@ export default function PaymentModal({ documentId, documentNumber, amount, isOpe
                 <h4 className="text-xl font-bold">{t('paymentModal.paidTitle')}</h4>
                 <p className="text-sm text-[var(--color-text-muted)]">{t('paymentModal.paidSubtitle')}</p>
               </div>
+            ) : underReview ? (
+              <div role="status" className="flex flex-col items-center gap-3">
+                <Clock size={64} className="text-amber-500" />
+                <h4 className="text-lg font-bold">{t('paymentCallback.reviewTitle')}</h4>
+                <p className="text-sm text-[var(--color-text-muted)]">{t('paymentCallback.reviewDesc')}</p>
+              </div>
             ) : loading ? (
               <div className="flex flex-col items-center gap-4 text-[var(--color-text-muted)]">
                 <div className="layout-payment-modal-spinner w-10 h-10 border-4 rounded-full animate-spin"></div>
@@ -157,7 +222,7 @@ export default function PaymentModal({ documentId, documentNumber, amount, isOpe
             ) : null}
           </div>
 
-          {!isPaid && (
+          {!isPaid && !underReview && (
             <div className="layout-payment-modal-brand-wrap flex justify-center">
               <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/2/2f/PromptPay_logo.png/600px-PromptPay_logo.png" alt="PromptPay" className="h-8 object-contain opacity-70 grayscale hover:grayscale-0 transition-all" />
             </div>

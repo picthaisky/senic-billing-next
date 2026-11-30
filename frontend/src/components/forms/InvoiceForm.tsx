@@ -949,6 +949,7 @@ export default function InvoiceForm({ documentType, title, documentId: propDocum
 
       {/* Payment Modal */}
       <PaymentModal
+        key={effectiveDocId} // another document starts again: it never shows this one's QR code or result
         isOpen={isPaymentModalOpen}
         onClose={() => setPaymentModalOpen(false)}
         documentId={effectiveDocId}

@@ -102,14 +102,22 @@ test('Backend production hardening removes hardcoded localhost fallback URLs & f
     'utf8'
   );
   assert.match(sharedDocCtrl, /\.Include\(d => d\.Tenant\)/);
-  assert.match(sharedDocCtrl, /App:FrontendBaseUrl/);
+  assert.match(sharedDocCtrl, /new PaymentReminderLink\(/);
 
   const overdueWorker = fs.readFileSync(
     path.join(backendSrc, 'SenicBilling.Infrastructure', 'BackgroundJobs', 'OverdueMonitorWorker.cs'),
     'utf8'
   );
   assert.match(overdueWorker, /public async Task<int> RunOverdueCheckAsync/);
-  assert.match(overdueWorker, /App:FrontendBaseUrl/);
+  assert.match(overdueWorker, /new PaymentReminderLink\(/);
+
+  // Both kinds of reminder build their link in one place.
+  const reminderLink = fs.readFileSync(
+    path.join(backendSrc, 'SenicBilling.Infrastructure', 'Services', 'PaymentReminderLink.cs'),
+    'utf8'
+  );
+  assert.match(reminderLink, /App:FrontendBaseUrl/);
+  assert.match(reminderLink, /IsLoopback/);
 
   const recurringWorker = fs.readFileSync(
     path.join(backendSrc, 'SenicBilling.Infrastructure', 'BackgroundJobs', 'RecurringInvoiceWorker.cs'),

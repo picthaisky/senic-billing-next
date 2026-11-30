@@ -15,10 +15,6 @@ namespace SenicBilling.API.Controllers;
 [Authorize(Roles = "Admin,SystemAdmin,SuperAdmin")]
 public class AdminUsersController(SenicBillingDbContext dbContext) : ControllerBase
 {
-    private static bool IsReservedPlatformRole(string? role) =>
-        string.Equals(role?.Trim(), "SuperAdmin", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(role?.Trim(), "SystemAdmin", StringComparison.OrdinalIgnoreCase);
-
     [HttpGet]
     public async Task<ActionResult<ApiResponse<List<UserProfileDto>>>> GetUsers(CancellationToken ct)
     {
@@ -38,7 +34,7 @@ public class AdminUsersController(SenicBillingDbContext dbContext) : ControllerB
     {
         var tenantId = GetTenantId();
 
-        if (IsReservedPlatformRole(request.Role) && !User.IsPlatformAdmin())
+        if (!PlatformRoles.MayAssign(User, tenantId, request.Role))
         {
             return Forbid();
         }
@@ -61,7 +57,7 @@ public class AdminUsersController(SenicBillingDbContext dbContext) : ControllerB
             DisplayName = request.DisplayName ?? request.Username,
             Email = request.Email,
             PasswordHash = HashPassword(request.Password),
-            Role = string.IsNullOrWhiteSpace(request.Role) ? "User" : request.Role.Trim(),
+            Role = PlatformRoles.Normalize(request.Role, "User"),
             IsActive = true,
             CreatedAt = DateTime.UtcNow
         };
@@ -84,11 +80,11 @@ public class AdminUsersController(SenicBillingDbContext dbContext) : ControllerB
 
         if (!string.IsNullOrWhiteSpace(request.Role))
         {
-            if (IsReservedPlatformRole(request.Role) && !User.IsPlatformAdmin())
+            if (!PlatformRoles.MayAssign(User, tenantId, request.Role))
             {
                 return Forbid();
             }
-            user.Role = request.Role.Trim();
+            user.Role = PlatformRoles.Normalize(request.Role, user.Role);
         }
 
         user.DisplayName = request.DisplayName ?? user.DisplayName;

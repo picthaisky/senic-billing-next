@@ -31,16 +31,8 @@ public class Phase19WebhookPaymentAndMasterDataTests
         public Task<(string ChargeId, string QrCodeUrl)> CreatePromptPayChargeAsync(decimal amount, string referenceId, string returnUrl = "")
             => Task.FromResult(("chrg_test_19", "https://example.com/qr.png"));
 
-        public Task<string> CreatePaymentLinkAsync(decimal amount, string title, string description, string referenceId)
-            => Task.FromResult("https://example.com/pay/link");
-
-        public Task<bool> VerifyChargeAsync(string chargeId) => Task.FromResult(true);
-
-        public Task<string> CreateCustomerAsync(string email, string description, string cardToken)
-            => Task.FromResult("cust_test_19");
-
-        public Task<string> CreateCardChargeAsync(decimal amount, string customerId, string referenceId)
-            => Task.FromResult("chrg_card_19");
+        public Task<PaymentChargeLookup> GetChargeAsync(string chargeId, CancellationToken ct = default) =>
+            Task.FromResult(PaymentChargeLookup.Found(new PaymentCharge(chargeId, "successful", true, 107_000, "THB")));
     }
 
     private sealed class StubHubContext : IHubContext<SenicBillingHub>
@@ -229,10 +221,22 @@ public class Phase19WebhookPaymentAndMasterDataTests
         // 1. Cancelled document and Quotation cannot create PromptPay charge or Payment Link
         Assert.IsType<BadRequestObjectResult>(await payCtrl.CreatePromptPayCharge(cancelledDocId));
         Assert.IsType<BadRequestObjectResult>(await payCtrl.CreatePromptPayCharge(quotationDocId));
-        Assert.IsType<BadRequestObjectResult>(await payCtrl.CreatePaymentLink(cancelledDocId));
-        Assert.IsType<BadRequestObjectResult>(await payCtrl.CreatePaymentLink(quotationDocId));
 
-        // 2. OmiseWebhook does not mark Cancelled document as Paid
+        // Payment links are switched off for every document, and nothing is stored
+        foreach (var id in new[] { cancelledDocId, quotationDocId, activeDocId })
+            Assert.Equal(StatusCodes.Status410Gone, Assert.IsType<ObjectResult>(payCtrl.CreatePaymentLink(id)).StatusCode);
+        Assert.Empty(db.PaymentTransactions);
+
+        // 2. OmiseWebhook does not mark Cancelled document as Paid, and keeps the payment for Finance
+        db.PaymentTransactions.Add(new PaymentTransaction
+        {
+            TenantId = tenantId,
+            DocumentId = cancelledDocId,
+            Amount = 1070m,
+            PaymentMethod = "promptpay",
+            GatewayReference = "chrg_cancelled"
+        });
+        await db.SaveChangesAsync();
         using var webhookPayload = JsonDocument.Parse($$"""
         {
           "key": "charge.complete",
@@ -246,6 +250,8 @@ public class Phase19WebhookPaymentAndMasterDataTests
         await payCtrl.OmiseWebhook(webhookPayload.RootElement);
         var cancelledAfterWebhook = await db.DocumentHeaders.FindAsync(cancelledDocId);
         Assert.Equal(DocumentStatus.Cancelled, cancelledAfterWebhook!.Status);
+        var kept = await db.GatewayChargeRecords.SingleAsync(r => r.ChargeId == "chrg_cancelled");
+        Assert.Equal((GatewayChargeRecord.OutcomeNeedsReview, "document_cancelled"), (kept.Outcome, kept.ReviewReason));
 
         // 3. RecurringInvoiceController validates Frequency, MaxOccurrences, and non-cancelled SourceDocument
         var recCtrl = new RecurringInvoiceController(db);

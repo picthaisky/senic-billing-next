@@ -174,6 +174,28 @@ public class SaTenantsController : ControllerBase
             return NotFound(new { success = false, message = "ไม่พบองค์กร" });
 
         var operatorName = User.GetUsername();
+
+        // Signing in as an owner-tenant user would give platform-admin rights in another
+        // person's name. The refused attempt is recorded like a successful one.
+        if (tenant.Id == ClaimsPrincipalExtensions.PlatformOwnerTenantId)
+        {
+            dbContext.AuditLogs.Add(new AuditLog
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenant.Id,
+                Username = operatorName,
+                Action = "ImpersonateRefused",
+                EntityName = "Tenant",
+                EntityId = tenant.Id.ToString(),
+                NewValues = JsonSerializer.Serialize(new { operatorUserId = User.TryGetUserId(), reason = "platform_owner_tenant" }),
+                Timestamp = DateTime.UtcNow
+            });
+            await dbContext.SaveChangesAsync(ct);
+
+            return StatusCode(StatusCodes.Status403Forbidden,
+                new { success = false, message = "ไม่สามารถเข้าใช้งานแทนองค์กรเจ้าของระบบได้" });
+        }
+
         var issued = await TenantImpersonationHelper.IssueAsync(
             dbContext, jwtTokenService, tenant, operatorName, ct: ct);
 

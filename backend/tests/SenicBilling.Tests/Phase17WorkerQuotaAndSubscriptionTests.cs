@@ -25,16 +25,9 @@ public class Phase17WorkerQuotaAndSubscriptionTests
         public Task<(string ChargeId, string QrCodeUrl)> CreatePromptPayChargeAsync(decimal amount, string referenceId, string returnUrl = "")
             => Task.FromResult(("chrg_promptpay_stub", "https://stub/qr.png"));
 
-        public Task<string> CreatePaymentLinkAsync(decimal amount, string title, string description, string referenceId)
-            => Task.FromResult(string.Empty);
-
-        public Task<bool> VerifyChargeAsync(string chargeId) => Task.FromResult(true);
-
-        public Task<string> CreateCustomerAsync(string email, string description, string cardToken)
-            => Task.FromResult("cust_test_17");
-
-        public Task<string> CreateCardChargeAsync(decimal amount, string customerId, string referenceId)
-            => Task.FromResult("chrg_card_test_17");
+        /// <summary>Every charge is paid in full for the 990 baht plan.</summary>
+        public Task<PaymentChargeLookup> GetChargeAsync(string chargeId, CancellationToken ct = default) =>
+            Task.FromResult(PaymentChargeLookup.Found(new PaymentCharge(chargeId, "successful", true, 99_000, "THB")));
     }
 
     private sealed class StubEmailService : IEmailService
@@ -379,19 +372,28 @@ public class Phase17WorkerQuotaAndSubscriptionTests
         var downgradeRes = await controller.Checkout(new CheckoutRequest { PlanId = smallPlanId }, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(downgradeRes);
 
-        // 3) Valid upgrade succeeds and writes AuditLog
-        var upgradeRes = await controller.Checkout(new CheckoutRequest { PlanId = proPlanId, CardToken = "tokn_test_17" }, CancellationToken.None);
-        Assert.IsType<OkObjectResult>(upgradeRes);
+        // 3) A paid plan cannot be bought by card, which is also the default method
+        var cardRes = await controller.Checkout(new CheckoutRequest { PlanId = proPlanId }, CancellationToken.None);
+        Assert.IsType<BadRequestObjectResult>(cardRes);
+        Assert.Empty(db.TenantSubscriptions);
 
-        var updatedTenant = await db.Tenants.SingleAsync(t => t.Id == tenantId);
-        Assert.Equal(proPlanId, updatedTenant.CurrentPlanId);
-        Assert.True(await db.AuditLogs.AnyAsync(a => a.TenantId == tenantId && a.Action == "CheckoutSubscriptionPlan"));
+        // 4) Valid upgrade starts as Pending, writes AuditLog, and completes once it is paid
+        var upgradeRes = await controller.Checkout(
+            new CheckoutRequest { PlanId = proPlanId, PaymentMethod = "promptpay" }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(upgradeRes);
+        Assert.True(await db.AuditLogs.AnyAsync(a => a.TenantId == tenantId && a.Action == "InitiateSubscriptionPromptPay"));
+        Assert.Null((await db.Tenants.SingleAsync(t => t.Id == tenantId)).CurrentPlanId);
+
+        var pending = await db.TenantSubscriptions.SingleAsync(s => s.TenantId == tenantId);
+        Assert.Equal(99_000, pending.ChargedAmountSatang);
+        Assert.IsType<OkObjectResult>(await controller.GetCheckoutStatus(pending.Id, CancellationToken.None));
+        Assert.Equal(proPlanId, (await db.Tenants.SingleAsync(t => t.Id == tenantId)).CurrentPlanId);
     }
 
     [Fact]
-    public async Task TenantSubscriptionController_OmiseWebhook_ShouldHandlePingAndExtendSubscriptionOnChargeComplete()
+    public async Task TenantSubscriptionController_OmiseWebhook_ShouldHandlePing_AndNeverUseTheBodyToChooseATenant()
     {
-        await using var db = CreateDbContext(nameof(TenantSubscriptionController_OmiseWebhook_ShouldHandlePingAndExtendSubscriptionOnChargeComplete));
+        await using var db = CreateDbContext(nameof(TenantSubscriptionController_OmiseWebhook_ShouldHandlePing_AndNeverUseTheBodyToChooseATenant));
         var tenantId = Guid.NewGuid();
         var planId = Guid.NewGuid();
         var initialExpiry = DateTime.UtcNow.AddDays(3);
@@ -435,7 +437,7 @@ public class Phase17WorkerQuotaAndSubscriptionTests
         var pingRes = await controller.OmiseWebhook(pingDoc.RootElement, CancellationToken.None);
         Assert.IsType<OkObjectResult>(pingRes);
 
-        // 2) Successful charge.complete payload extends SubscriptionValidUntil by 1 month and reactivates tenant
+        // 2) A tenant named in the body, with no charge Billing created for it, changes nothing
         using var chargeDoc = JsonDocument.Parse($$"""
         {
             "key": "charge.complete",
@@ -449,10 +451,11 @@ public class Phase17WorkerQuotaAndSubscriptionTests
         Assert.IsType<OkObjectResult>(chargeRes);
 
         var updatedTenant = await db.Tenants.SingleAsync(t => t.Id == tenantId);
-        Assert.True(updatedTenant.IsActive);
-        Assert.Equal("Active", updatedTenant.SubscriptionStatus);
-        Assert.True(updatedTenant.SubscriptionValidUntil > initialExpiry.AddDays(25));
-        Assert.True(await db.AuditLogs.AnyAsync(a => a.TenantId == tenantId && a.Action == "RenewSubscriptionWebhook"));
+        Assert.False(updatedTenant.IsActive);
+        Assert.Equal("Suspended", updatedTenant.SubscriptionStatus);
+        Assert.Equal(initialExpiry, updatedTenant.SubscriptionValidUntil);
+        Assert.Empty(db.AuditLogs);
+        Assert.Empty(db.GatewayChargeRecords);
     }
 
     [Fact]

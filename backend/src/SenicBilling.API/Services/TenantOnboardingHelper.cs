@@ -3,6 +3,7 @@ using SenicBilling.Application.Interfaces;
 using SenicBilling.Domain.Entities;
 using SenicBilling.Infrastructure.Auth;
 using SenicBilling.Infrastructure.Data;
+using SenicBilling.Infrastructure.Entitlements;
 using SenicBilling.Infrastructure.Services;
 
 namespace SenicBilling.API.Services;
@@ -50,6 +51,12 @@ public static class TenantOnboardingHelper
 
         if (string.IsNullOrWhiteSpace(adminPassword) || adminPassword.Length < 6)
             return new ProvisionResult(false, "รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร", ErrorCode: ErrorValidation);
+
+        // Signup, the console and the integration API all create tenants here. A new tenant is
+        // never the platform-owner tenant, and its first user is only its own administrator.
+        const string ownerRole = PlatformRoles.TenantAdmin;
+        if (tenantId == PlatformTenant.OwnerTenantId || !PlatformRoles.MayHold(ownerRole, tenantId ?? Guid.Empty))
+            return new ProvisionResult(false, "ไม่สามารถสร้างองค์กรนี้ได้", ErrorCode: ErrorValidation);
 
         var normalizedLower = trimmedUsername.ToLowerInvariant();
         var usernameExists = await dbContext.AppUsers
@@ -111,7 +118,7 @@ public static class TenantOnboardingHelper
             DisplayName = string.IsNullOrWhiteSpace(adminDisplayName) ? trimmedCompany : adminDisplayName.Trim(),
             Email = string.IsNullOrWhiteSpace(adminEmail) ? tenant.Email : adminEmail.Trim(),
             PasswordHash = PasswordHasher.HashPassword(adminPassword),
-            Role = "Admin",
+            Role = ownerRole,
             IsActive = true,
             CreatedAt = now
         };

@@ -29,7 +29,7 @@ public class PaymentTransaction
     public string? QrCodeUrl { get; set; }
 
     /// <summary>
-    /// pending, successful, failed
+    /// pending, successful, failed, review (paid, but Finance must check it: see GatewayChargeRecord)
     /// </summary>
     public string Status { get; set; } = "pending";
 

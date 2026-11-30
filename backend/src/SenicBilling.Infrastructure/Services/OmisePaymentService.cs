@@ -1,14 +1,18 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using SenicBilling.Application.Interfaces;
+using SenicBilling.Application.Services;
 
 namespace SenicBilling.Infrastructure.Services;
 
 public class OmisePaymentService : IPaymentService
 {
+    private static readonly TimeSpan LookupTimeout = TimeSpan.FromSeconds(15);
+
     private readonly ILogger<OmisePaymentService> _logger;
     private readonly string _publicKey;
     private readonly string _secretKey;
@@ -18,6 +22,14 @@ public class OmisePaymentService : IPaymentService
     public string DefaultReturnUri => _defaultReturnUri;
 
     public OmisePaymentService(IConfiguration configuration, ILogger<OmisePaymentService> logger)
+        // A redirect is never followed: only the gateway's own address may answer.
+        : this(configuration, logger, new HttpClientHandler { AllowAutoRedirect = false })
+    {
+    }
+
+    /// <summary>For tests, which answer in the gateway's place.</summary>
+    public OmisePaymentService(
+        IConfiguration configuration, ILogger<OmisePaymentService> logger, HttpMessageHandler handler)
     {
         var frontendBaseUrl = (configuration["App:FrontendBaseUrl"] ?? "http://localhost:5173").Trim().TrimEnd('/');
         _defaultReturnUri = $"{frontendBaseUrl}/payments/callback";
@@ -25,7 +37,7 @@ public class OmisePaymentService : IPaymentService
         _publicKey = configuration["Omise:PublicKey"] ?? string.Empty;
         _secretKey = configuration["Omise:SecretKey"] ?? string.Empty;
         
-        _httpClient = new HttpClient();
+        _httpClient = new HttpClient(handler);
         var authBytes = Encoding.ASCII.GetBytes($"{_secretKey}:");
         _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(authBytes));
     }
@@ -34,7 +46,7 @@ public class OmisePaymentService : IPaymentService
     {
         try
         {
-            var amountInSubunits = (long)(amount * 100);
+            var amountInSubunits = GatewayCharges.ToSatang(amount);
 
             // 1. Create Source via HTTP
             var sourceContent = new FormUrlEncodedContent(new[]
@@ -73,7 +85,11 @@ public class OmisePaymentService : IPaymentService
 
             var qrCodeUrl = chargeData.GetProperty("source").GetProperty("scannable_code").GetProperty("image").GetProperty("download_uri").GetString();
 
-            return (chargeId ?? string.Empty, qrCodeUrl ?? string.Empty);
+            // A payment can only be matched through this id, so never show a QR code without it.
+            if (!GatewayCharges.IsValidChargeId(chargeId))
+                throw new InvalidOperationException("Omise returned no valid charge id");
+
+            return (chargeId!, qrCodeUrl ?? string.Empty);
         }
         catch (Exception ex)
         {
@@ -82,105 +98,66 @@ public class OmisePaymentService : IPaymentService
         }
     }
 
-    public async Task<string> CreatePaymentLinkAsync(decimal amount, string title, string description, string referenceId)
+    public async Task<PaymentChargeLookup> GetChargeAsync(string chargeId, CancellationToken ct = default)
     {
+        // The id becomes part of the address, so anything that is not a charge id stops here.
+        if (!GatewayCharges.IsValidChargeId(chargeId))
+            return PaymentChargeLookup.NotFound;
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(LookupTimeout);
         try
         {
-            var amountInSubunits = (long)(amount * 100);
+            using var res = await _httpClient.GetAsync($"https://api.omise.co/charges/{chargeId}", timeout.Token);
+            if (res.StatusCode == HttpStatusCode.NotFound)
+                return PaymentChargeLookup.NotFound;
 
-            var linkContent = new FormUrlEncodedContent(new[]
+            // Anything else, such as a wrong key, a rate limit or an outage, can be fixed or will pass.
+            if (res.StatusCode != HttpStatusCode.OK)
             {
-                new KeyValuePair<string, string>("amount", amountInSubunits.ToString()),
-                new KeyValuePair<string, string>("currency", "THB"),
-                new KeyValuePair<string, string>("title", title),
-                new KeyValuePair<string, string>("description", description),
-                new KeyValuePair<string, string>("multiple", "false")
-            });
+                _logger.LogError("Omise answered {StatusCode} for charge {ChargeId}", (int)res.StatusCode, chargeId);
+                return PaymentChargeLookup.Unavailable;
+            }
 
-            var res = await _httpClient.PostAsync("https://api.omise.co/links", linkContent);
-            res.EnsureSuccessStatusCode();
-            
-            var json = await res.Content.ReadAsStringAsync();
-            var data = JsonSerializer.Deserialize<JsonElement>(json);
-            
-            var paymentUrl = data.GetProperty("payment_uri").GetString();
-            return paymentUrl ?? string.Empty;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to create Omise Payment Link for Reference: {ReferenceId}", referenceId);
-            return string.Empty;
-        }
-    }
-
-    public async Task<bool> VerifyChargeAsync(string chargeId)
-    {
-        try
-        {
-            var res = await _httpClient.GetAsync($"https://api.omise.co/charges/{chargeId}");
-            if (!res.IsSuccessStatusCode) return false;
-            
-            var json = await res.Content.ReadAsStringAsync();
-            var data = JsonSerializer.Deserialize<JsonElement>(json);
-            return data.GetProperty("status").GetString() == "successful";
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to verify Omise charge: {ChargeId}", chargeId);
-            return false;
-        }
-    }
-
-    public async Task<string> CreateCustomerAsync(string email, string description, string cardToken)
-    {
-        try
-        {
-            var content = new FormUrlEncodedContent(new[]
+            using var data = JsonDocument.Parse(await res.Content.ReadAsStringAsync(timeout.Token));
+            var charge = ReadCharge(data.RootElement);
+            if (charge is null || charge.Id != chargeId)
             {
-                new KeyValuePair<string, string>("email", email),
-                new KeyValuePair<string, string>("description", description),
-                new KeyValuePair<string, string>("card", cardToken)
-            });
+                _logger.LogError("Omise gave an unexpected answer for charge {ChargeId}", chargeId);
+                return PaymentChargeLookup.Unavailable;
+            }
 
-            var res = await _httpClient.PostAsync("https://api.omise.co/customers", content);
-            res.EnsureSuccessStatusCode();
-
-            var json = await res.Content.ReadAsStringAsync();
-            var data = JsonSerializer.Deserialize<JsonElement>(json);
-            return data.GetProperty("id").GetString() ?? string.Empty;
+            return PaymentChargeLookup.Found(charge);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            _logger.LogError(ex, "Failed to create Omise Customer for email: {Email}", email);
-            throw;
+            _logger.LogError(ex, "Failed to read Omise charge: {ChargeId}", chargeId);
+            return PaymentChargeLookup.Unavailable;
         }
     }
 
-    public async Task<string> CreateCardChargeAsync(decimal amount, string customerId, string referenceId)
+    /// <summary>Null unless every field the caller relies on is present and has the right type.</summary>
+    private static PaymentCharge? ReadCharge(JsonElement data)
     {
-        try
+        if (data.ValueKind != JsonValueKind.Object ||
+            Text(data, "id") is not { } id ||
+            Text(data, "status") is not { } status ||
+            Text(data, "currency") is not { } currency ||
+            !data.TryGetProperty("paid", out var paid) || paid.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            Number(data, "amount") is not { } amount)
         {
-            var amountInSubunits = (long)(amount * 100);
-
-            var content = new FormUrlEncodedContent(new[]
-            {
-                new KeyValuePair<string, string>("amount", amountInSubunits.ToString()),
-                new KeyValuePair<string, string>("currency", "THB"),
-                new KeyValuePair<string, string>("customer", customerId),
-                new KeyValuePair<string, string>("metadata[ReferenceId]", referenceId)
-            });
-
-            var res = await _httpClient.PostAsync("https://api.omise.co/charges", content);
-            res.EnsureSuccessStatusCode();
-
-            var json = await res.Content.ReadAsStringAsync();
-            var data = JsonSerializer.Deserialize<JsonElement>(json);
-            return data.GetProperty("id").GetString() ?? string.Empty;
+            return null;
         }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to create Card Charge for customer: {CustomerId}", customerId);
-            throw;
-        }
+
+        // Newer API versions call it refunded_amount, older ones refunded.
+        var refunded = Number(data, "refunded_amount") ?? Number(data, "refunded") ?? 0;
+        return new PaymentCharge(id, status, paid.GetBoolean(), amount, currency, refunded);
     }
+
+    private static string? Text(JsonElement data, string name) =>
+        data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static long? Number(JsonElement data, string name) =>
+        data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt64(out var number) ? number : null;
 }

@@ -82,9 +82,9 @@ public class BillingDomainAndSecurityTests
     [Fact]
     public void PasswordHasher_ShouldSupportLegacySha256_AndFlagNeedsUpgrade()
     {
-        var legacySha256 = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes("admin123")));
+        var legacySha256 = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes("legacy-test-password")));
 
-        var verified = PasswordHasher.VerifyPassword("admin123", legacySha256, out var needsUpgrade);
+        var verified = PasswordHasher.VerifyPassword("legacy-test-password", legacySha256, out var needsUpgrade);
 
         Assert.True(verified);
         Assert.True(needsUpgrade);

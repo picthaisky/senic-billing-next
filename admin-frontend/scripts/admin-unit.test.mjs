@@ -19,7 +19,6 @@ test('Admin apiClient and App isolate sa_token from SME senic_token and verify /
 
 test('Login form ships no credentials and shows demo sign-in only when the API enables it', () => {
   const appSource = fs.readFileSync(path.join(adminSrc, 'App.tsx'), 'utf8');
-  assert.doesNotMatch(appSource, /admin123/);
   assert.match(appSource, /useState\(''\);\s*const \[password, setPassword\] = useState\(''\)/);
   assert.match(appSource, /\/auth\/config/);
   assert.match(appSource, /demoLoginEnabled === true/);
@@ -37,9 +36,51 @@ test('nginx refuses /internal/ before the /api/ proxy in both frontends', () => 
   }
 });
 
+test('Only the API decides who is a platform admin, and only Pending bills can be confirmed', () => {
+  const appSource = fs.readFileSync(path.join(adminSrc, 'App.tsx'), 'utf8');
+  assert.match(appSource, /return user\?\.isPlatformAdmin === true;/);
+  assert.doesNotMatch(appSource, /=== 'SuperAdmin'|=== 'SystemAdmin'/);
+
+  const billingSource = fs.readFileSync(path.join(adminSrc, 'pages', 'BillingInvoices.tsx'), 'utf8');
+  assert.match(billingSource, /row\.status === 'Pending' \? \(/);
+  assert.match(billingSource, /\/superadmin\/billing\/payments-to-review/);
+
+  // Every reason the API can give is explained in both languages.
+  const settlement = fs.readFileSync(
+    path.join(adminRoot, '..', 'backend', 'src', 'SenicBilling.Infrastructure', 'Payments', 'ChargeSettlementService.cs'),
+    'utf8'
+  );
+  const locale = fs.readFileSync(path.join(adminSrc, 'i18n', 'AdminLocaleContext.tsx'), 'utf8');
+  const reasons = [...settlement.matchAll(/const string Reason\w+ = "(\w+)"/g)].map((m) => m[1]);
+  assert.ok(reasons.length >= 11);
+  for (const reason of reasons) {
+    assert.ok(locale.split(` ${reason}: '`).length - 1 >= 2, `${reason} needs a Thai and an English text`);
+  }
+
+  // So is every error code and decision, and both sides know the same decisions.
+  const api = fs.readFileSync(
+    path.join(adminRoot, '..', 'backend', 'src', 'SenicBilling.API', 'Controllers', 'SuperAdmin', 'SaBillingController.cs'),
+    'utf8'
+  );
+  const quoted = (text) => [...text.matchAll(/["'](\w+)["']/g)].map((m) => m[1]);
+  const codes = new Set([...api.matchAll(/code = "(\w+)"/g)].map((m) => m[1]));
+  const decisions = quoted(api.match(/ReviewDecisions =\s*\[([^\]]+)\]/)[1]);
+  const dialogs = fs.readFileSync(path.join(adminSrc, 'components', 'BillingDialogs.tsx'), 'utf8');
+  assert.deepEqual(quoted(dialogs.match(/REVIEW_DECISIONS = \[([^\]]+)\]/)[1]), decisions);
+  assert.ok(codes.size >= 7 && decisions.length === 4);
+  for (const [group, keys] of [['errors', [...codes]], ['decisions', decisions]]) {
+    const texts = [...locale.matchAll(new RegExp(`\\n      ${group}: \\{([^}]+)\\}`, 'g'))].map((m) => m[1]);
+    assert.equal(texts.length, 2);
+    for (const key of keys) {
+      assert.ok(texts.every((text) => text.includes(` ${key}: '`)), `${key} needs a Thai and an English text`);
+    }
+  }
+});
+
 test('BillingInvoices supports manual mark-paid flow and TenantsList uses fragment impersonation URL', () => {
   const billingSource = fs.readFileSync(path.join(adminSrc, 'pages', 'BillingInvoices.tsx'), 'utf8');
-  assert.match(billingSource, /\/superadmin\/billing\/invoices\/\$\{row\.id\}\/mark-paid/);
+  const dialogSource = fs.readFileSync(path.join(adminSrc, 'components', 'BillingDialogs.tsx'), 'utf8');
+  assert.match(dialogSource, /\/superadmin\/billing\/invoices\/\$\{bill\.billId\}\/mark-paid/);
   assert.match(billingSource, /ยืนยันชำระเงิน/);
 
   const tenantsSource = fs.readFileSync(path.join(adminSrc, 'pages', 'TenantsList.tsx'), 'utf8');

@@ -78,7 +78,7 @@ senic-billing-next/
 
 ### 🏢 4.1 SaaS & Multi-Tenancy
 - **Tenant Management:** สมัครสมาชิกบริษัทใหม่ (Onboarding) ข้อมูลทุกอย่างจะถูกผูกกับ `TenantId` และป้องกันการมองเห็นข้ามบริษัทด้วย EF Core Global Query Filter
-- **Subscription Plans:** ระบบแพ็กเกจค่าบริการรายเดือน (Free, Basic, Pro, Enterprise) ผูกกับ Omise API (Create Customer & Card Charge)
+- **Subscription Plans:** ระบบแพ็กเกจค่าบริการรายเดือน (Free, Basic, Pro, Enterprise) ชำระผ่าน PromptPay (Omise) หรือโอนเงิน (ปิดการชำระด้วยบัตรไว้ก่อน)
 - **Super Admin Dashboard:** แดชบอร์ดเฉพาะสำหรับผู้ให้บริการ เพื่อดูภาพรวมลูกค้า, สถิติรายได้, โควต้าการใช้งาน และระงับการใช้งานลูกค้า (Suspend)
 
 ### 📄 4.2 Document Management & Billing
@@ -100,7 +100,6 @@ senic-billing-next/
 
 ### 🔑 1. Authentication (`/api/auth`)
 - `POST /api/auth/login` - เข้าสู่ระบบและรับ JWT + Refresh Token
-- `POST /api/auth/register` - สร้างบัญชีผู้ใช้งานใหม่ภายในองค์กร
 - `GET /api/auth/config` - (ไม่ต้องล็อกอิน) บอกหน้า Login ว่าเปิด Demo Login อยู่หรือไม่ (`demoLoginEnabled`)
 - `POST /api/auth/demo-login` - ใช้ได้เฉพาะเมื่อ Environment เป็น `Development` **และ** ตั้ง `Auth:DemoLoginEnabled=true` (ค่าเริ่มต้นปิด; นอกเหนือจากนี้ตอบ 404)
 
@@ -116,7 +115,7 @@ senic-billing-next/
 
 ### 💳 4. SaaS Subscription (`/api/tenant-subscriptions`)
 - `GET /api/tenant-subscriptions/current` - ดึงสถานะแพ็กเกจปัจจุบันและวันหมดอายุ
-- `POST /api/tenant-subscriptions/checkout` - สร้างรายการชำระเงินตัดบัตรเครดิตผ่าน Omise ด้วย `omiseToken`
+- `POST /api/subscriptions/checkout` - เลือกแพ็กเกจฟรี หรือเริ่มชำระเงินผ่าน `promptpay` หรือ `bank_transfer` (ปิดการชำระด้วยบัตรไว้ก่อน)
 
 ### 📄 5. Documents (Tax Invoices example: `/api/tax-invoices`)
 - `GET /api/tax-invoices` - ดึงรายการใบกำกับภาษีทั้งหมด (รองรับ Pagination & Search)
@@ -268,7 +267,7 @@ flowchart TD
     
     E --> F{วิธีการรับชำระเงิน}
     F -->|โอนเงิน/เงินสด| G[พนักงานยืนยันการรับชำระ]
-    F -->|บัตรเครดิต| H[สร้าง Payment Link (Omise)]
+    F -->|PromptPay| H[ลูกค้าเปิดหน้าเอกสารและสแกน QR (Omise)]
     
     H --> I[ลูกค้าปลายทางชำระเงินผ่านระบบ]
     I --> J[Webhook อัปเดตสถานะเป็น Paid อัตโนมัติ]

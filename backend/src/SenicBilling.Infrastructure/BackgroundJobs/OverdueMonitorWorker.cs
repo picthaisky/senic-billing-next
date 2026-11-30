@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -7,6 +6,8 @@ using SenicBilling.Application.Interfaces;
 using SenicBilling.Domain.Enums;
 using SenicBilling.Infrastructure.Data;
 using SenicBilling.Infrastructure.Entitlements;
+using SenicBilling.Infrastructure.Payments;
+using SenicBilling.Infrastructure.Services;
 
 namespace SenicBilling.Infrastructure.BackgroundJobs;
 
@@ -46,10 +47,10 @@ public class OverdueMonitorWorker : BackgroundService
         using var scope = _serviceProvider.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<SenicBillingDbContext>();
         var emailService = scope.ServiceProvider.GetRequiredService<IEmailService>();
-        var paymentService = scope.ServiceProvider.GetRequiredService<IPaymentService>();
         var lineNotify = scope.ServiceProvider.GetService<ILineNotifyService>();
-        var configuration = scope.ServiceProvider.GetService<IConfiguration>();
-        var frontendBaseUrl = (configuration?["App:FrontendBaseUrl"] ?? "http://localhost:5173").Trim().TrimEnd('/');
+        var reminderLink = new PaymentReminderLink(scope.ServiceProvider);
+        if (!reminderLink.IsUsable)
+            PaymentReminderLink.LogUnusable(_logger);
 
         var now = DateTime.UtcNow;
         var today = now.Date;
@@ -63,8 +64,10 @@ public class OverdueMonitorWorker : BackgroundService
         var tenantAccess = await EntitlementService.Resolve(scope.ServiceProvider, dbContext)
             .GetAccessForAllTenantsAsync(stoppingToken);
 
-        var candidateDocs = await dbContext.DocumentHeaders
-            .Include(d => d.Customer)
+        // Every document is read again when its turn comes: sending takes time, and a document may
+        // be paid, cancelled or changed while the ones before it are sent.
+        var due = dbContext.DocumentHeaders
+            .AsNoTracking()
             .Where(d =>
                 (d.Status == DocumentStatus.Issued || d.Status == DocumentStatus.Sent || d.Status == DocumentStatus.Viewed || d.Status == DocumentStatus.Overdue) &&
                 d.DueDate.HasValue &&
@@ -72,53 +75,68 @@ public class OverdueMonitorWorker : BackgroundService
                 d.DocumentType != DocumentType.Quotation &&
                 d.DocumentType != DocumentType.DeliveryNote &&
                 d.DocumentType != DocumentType.Receipt &&
-                d.DocumentType != DocumentType.CreditNote)
+                d.DocumentType != DocumentType.CreditNote);
+
+        var candidates = await due
+            .Select(d => new { d.Id, d.TenantId, d.Status, d.DueDate })
             .ToListAsync(stoppingToken);
 
-        var anyChanged = false;
         var processedCount = 0;
-        foreach (var doc in candidateDocs)
+        foreach (var candidate in candidates)
         {
-            if (tenantAccess.TryGetValue(doc.TenantId, out var docAccess) && !docAccess.MayWork)
+            if (tenantAccess.TryGetValue(candidate.TenantId, out var docAccess) && !docAccess.MayWork)
+            {
+                continue;
+            }
+
+            dbContext.ChangeTracker.Clear();
+            if (MayBecomeOverdue(candidate.Status, candidate.DueDate, today))
+            {
+                var overdue = await DocumentPayments.ChangeAsync(
+                    dbContext,
+                    candidate.Id,
+                    d =>
+                    {
+                        if (!MayBecomeOverdue(d.Status, d.DueDate, today)) return false;
+                        d.Status = DocumentStatus.Overdue;
+                        d.UpdatedAt = now;
+                        return true;
+                    },
+                    stoppingToken);
+                if (overdue is not null)
+                {
+                    _logger.LogInformation("Document {DocNumber} marked as Overdue.", overdue.DocumentNumber);
+                }
+            }
+
+            var doc = await due
+                .Include(d => d.Customer)
+                .FirstOrDefaultAsync(d => d.Id == candidate.Id, stoppingToken);
+            if (doc is null ||
+                (doc.LastReminderSentAt.HasValue && doc.LastReminderSentAt.Value > cooldownCutoff))
+            {
+                continue;
+            }
+
+            // The customer has paid: do not ask again. The reminder date stays as it is, so
+            // reminders continue if the payment turns out not to count.
+            if (await DocumentPayments.IsUnderReviewAsync(dbContext, doc, stoppingToken))
             {
                 continue;
             }
 
             var isPastDue = doc.DueDate!.Value.Date < today;
-            if (isPastDue && doc.Status != DocumentStatus.Overdue)
-            {
-                doc.Status = DocumentStatus.Overdue;
-                doc.UpdatedAt = now;
-                anyChanged = true;
-                _logger.LogInformation("Document {DocNumber} marked as Overdue.", doc.DocumentNumber);
-            }
-
-            if (doc.LastReminderSentAt.HasValue && doc.LastReminderSentAt.Value > cooldownCutoff)
-            {
-                continue;
-            }
 
             var customerEmail = doc.Customer?.Email;
             if (!string.IsNullOrEmpty(customerEmail))
             {
-                var link = await paymentService.CreatePaymentLinkAsync(
-                    doc.GrandTotal,
-                    $"Invoice {doc.DocumentNumber}",
-                    $"Payment Reminder for {doc.CustomerName}",
-                    doc.Id.ToString());
-
-                if (string.IsNullOrEmpty(link))
-                {
-                    link = $"{frontendBaseUrl}/print/{doc.Id}";
-                }
-
                 await emailService.SendPaymentReminderAsync(
                     customerEmail,
                     doc.CustomerName ?? "Customer",
                     doc.DocumentNumber,
                     doc.GrandTotal,
                     doc.DueDate!.Value,
-                    link,
+                    reminderLink.For(doc.Id),
                     stoppingToken);
             }
 
@@ -133,16 +151,22 @@ public class OverdueMonitorWorker : BackgroundService
                     stoppingToken);
             }
 
-            doc.LastReminderSentAt = now;
-            anyChanged = true;
+            // Saved for each document, and nothing else is saved with it.
+            await DocumentPayments.ChangeAsync(
+                dbContext,
+                doc.Id,
+                d =>
+                {
+                    d.LastReminderSentAt = now;
+                    return true;
+                },
+                stoppingToken);
             processedCount++;
-        }
-
-        if (anyChanged)
-        {
-            await dbContext.SaveChangesAsync(stoppingToken);
         }
 
         return processedCount;
     }
+
+    private static bool MayBecomeOverdue(DocumentStatus status, DateTime? dueDate, DateTime today) =>
+        status is DocumentStatus.Issued or DocumentStatus.Sent or DocumentStatus.Viewed && dueDate?.Date < today;
 }

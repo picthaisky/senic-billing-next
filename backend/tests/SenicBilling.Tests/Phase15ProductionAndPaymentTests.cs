@@ -75,17 +75,8 @@ public class Phase15ProductionAndPaymentTests
         public Task<(string ChargeId, string QrCodeUrl)> CreatePromptPayChargeAsync(decimal amountThb, string referenceId, string returnUrl = "") =>
             Task.FromResult(("chrg_test", "https://pay.test/qr"));
 
-        public Task<string> CreatePaymentLinkAsync(decimal amountThb, string title, string description, string referenceId) =>
-            Task.FromResult("https://pay.test/link");
-
-        public Task<string> CreateCustomerAsync(string email, string description, string cardToken) =>
-            Task.FromResult("cust_test");
-
-        public Task<string> CreateCardChargeAsync(decimal amountThb, string customerId, string referenceId) =>
-            Task.FromResult("chrg_card_test");
-
-        public Task<bool> VerifyChargeAsync(string chargeId) =>
-            Task.FromResult(true);
+        public Task<PaymentChargeLookup> GetChargeAsync(string chargeId, CancellationToken ct = default) =>
+            Task.FromResult(PaymentChargeLookup.Unavailable);
     }
 
     private sealed class StubHubContext : IHubContext<SenicBillingHub>

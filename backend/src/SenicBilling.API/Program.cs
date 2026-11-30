@@ -43,7 +43,10 @@ builder.Services.AddDbContext<SenicBillingDbContext>((sp, options) =>
 // Authentication (JWT)
 // ──────────────────────────────────────────────
 var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-var secretKey = jwtSettings["SecretKey"] ?? "SenicBillingNextSuperSecretKey2026!@#$%^&*()_+1234567890";
+// A missing, short or publicly known key is never used: a random one takes its place for this
+// process. JwtTokenService reads the same setting, so signing and validation always agree.
+var jwtKeyProblem = JwtSigningKey.EnsureUsable(builder.Configuration, builder.Environment.IsDevelopment());
+var secretKey = jwtSettings["SecretKey"]!;
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
@@ -71,6 +74,13 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                 {
                     context.Token = accessToken;
                 }
+                return Task.CompletedTask;
+            },
+            // Before any policy, role attribute, hub or permission check reads the token.
+            OnTokenValidated = context =>
+            {
+                if (context.Principal is null || !PlatformRoles.ApplyToValidatedToken(context.Principal))
+                    context.Fail("This token is not accepted.");
                 return Task.CompletedTask;
             }
         };
@@ -181,6 +191,15 @@ builder.Services.AddSwaggerGen();
 
 var app = builder.Build();
 
+if (jwtKeyProblem != JwtKeyProblem.None)
+{
+    // The key itself is never logged.
+    app.Logger.Log(
+        app.Environment.IsDevelopment() ? LogLevel.Information : LogLevel.Critical,
+        "JwtSettings:SecretKey (JWT_SECRET) is not usable: {Problem}. A random key is used until this process stops, so every restart signs all users out, and several instances cannot share sign-ins. Set a private random key of at least {MinimumBytes} bytes.",
+        jwtKeyProblem, JwtSigningKey.MinimumBytes);
+}
+
 // ──────────────────────────────────────────────
 // Middleware Pipeline
 // ──────────────────────────────────────────────
@@ -191,6 +210,12 @@ using (var scope = app.Services.CreateScope())
 
     var seeder = scope.ServiceProvider.GetRequiredService<DevelopmentDataSeeder>();
     await seeder.EnsureSubscriptionPlansAsync();
+
+    await SeededOwnerAdmin.Default.ApplyBootstrapAsync(
+        dbContext,
+        builder.Configuration[SeededOwnerAdmin.BootstrapPasswordKey],
+        app.Environment.IsDevelopment(),
+        app.Logger);
 
     if (app.Environment.IsDevelopment())
     {
