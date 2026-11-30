@@ -1,0 +1,55 @@
+# A throw-away stack for ops/contract-check.mjs, which sets PLATFORM_KEY and
+# PLATFORM_KEY_SHA256 for each run. Never a deployment: the passwords below are
+# fixed, nothing is published on the host, and the script removes it all.
+#
+# The API allows exactly one caller on its internal port: the address of the
+# "check" service, which stands where the tenants platform does.
+
+name: senic-contract-check-billing
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment: { POSTGRES_DB: senic_billing, POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres }
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres"], interval: 3s, timeout: 3s, retries: 30 }
+    networks: [stack]
+
+  api:
+    build: ../backend
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: Host=db;Port=5432;Database=senic_billing;Username=postgres;Password=postgres
+      JwtSettings__SecretKey: contract-check-signing-key-0123456789abcdef
+      JwtSettings__Issuer: SenicBillingNext
+      JwtSettings__Audience: SenicBillingNextClient
+      App__FrontendBaseUrl: http://localhost:8810
+      PlatformIntegration__InternalPort: "8081"
+      PlatformIntegration__AllowedNetworks__0: 172.31.246.11/32
+      PlatformIntegration__KeyHashes__0: ${PLATFORM_KEY_SHA256:?run ops/contract-check.mjs}
+      PlatformIntegration__EnforceEntitlements: "true"
+    networks:
+      stack: { ipv4_address: 172.31.246.20 }
+
+  # The checker, with the packages its lock file names. The contract folder is mounted read-only
+  # and copied, so nothing is written into the checkout.
+  check:
+    profiles: [tools]
+    image: node:22-alpine
+    volumes: ["../contracts:/contracts:ro"]
+    environment:
+      PLATFORM_KEY: ${PLATFORM_KEY:?run ops/contract-check.mjs}
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        mkdir -p /work/tools && cp /contracts/product-integration.v1.yaml /work/ &&
+        cp /contracts/tools/check-product.mjs /contracts/tools/package.json /contracts/tools/package-lock.json /work/tools/ &&
+        cd /work/tools && npm ci --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 &&
+        node check-product.mjs --base-url http://172.31.246.20:8081 --expect-product billing --writes
+    networks:
+      stack: { ipv4_address: 172.31.246.11 }
+
+networks:
+  stack:
+    ipam: { config: [{ subnet: 172.31.246.0/24 }] }

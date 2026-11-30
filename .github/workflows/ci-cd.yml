@@ -75,9 +75,26 @@ jobs:
           npm run build
           npm run test:e2e
 
+  contract:
+    name: Integration contract
+    # The real backend on an empty database, asked what the tenants platform asks, and every
+    # answer checked against contracts/product-integration.v1.yaml (a copy of the platform's file).
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: The integration API answers as the contract says
+        run: node ops/contract-check.mjs
+
   build-and-push:
     name: Build & Push to GHCR
-    needs: quality-checks
+    needs: [quality-checks, contract]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
