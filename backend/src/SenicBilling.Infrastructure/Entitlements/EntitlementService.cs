@@ -165,6 +165,43 @@ public sealed class EntitlementService : IEntitlementService
     }
 
     /// <summary>
+    /// The limits a SubscriptionPlan sets in legacy mode, read from <see cref="FromLegacy"/> itself
+    /// so the legacy import (listLegacyPlans) cannot drift from it: only a value greater than zero
+    /// limits; 0, -1, any other value and no plan at all are unlimited (null).
+    /// </summary>
+    public static (int? MaxUsers, int? MaxDocumentsPerMonth) LegacyLimits(SubscriptionPlan? plan)
+    {
+        var access = FromLegacy(new Tenant { IsActive = true, CurrentPlan = plan });
+        return (access.MaxUsers, access.MaxDocumentsPerMonth);
+    }
+
+    /// <summary>The <see cref="LegacyStatus"/> of every tenant legacy mode does not let work.</summary>
+    public const string LegacyBlockedStatus = "Suspended";
+
+    /// <summary>
+    /// The contract status (TenantState.legacy) that lets the tenant do, once the platform's
+    /// entitlement is enforced, what the legacy fields let it do today. Whether it works is
+    /// <see cref="TenantAccess.MayWork"/> of <see cref="FromLegacy"/>, the answer login and the
+    /// workers use: inactive, or "Suspended" in any casing, is Suspended. A tenant whose status is
+    /// "suspended" in another casing can still make documents through the LINE webhook today
+    /// (<see cref="TenantAccess.MayWorkExactStatus"/>) but nobody can sign in to it, so it counts as
+    /// blocked. Every other tenant works: Trial and PastDue keep their name, and any other value
+    /// (Active, or a word the code never writes such as "Expired") is Active, because the legacy
+    /// checks treat it exactly like Active. SubscriptionValidUntil never blocks in legacy mode, so
+    /// the legacy block reports no end (validUntil null) for a working tenant whose date has passed.
+    /// </summary>
+    public static string LegacyStatus(Tenant tenant)
+    {
+        if (!FromLegacy(tenant).MayWork)
+            return LegacyBlockedStatus;
+
+        var status = tenant.SubscriptionStatus?.Trim();
+        if (string.Equals(status, "Trial", StringComparison.OrdinalIgnoreCase)) return "Trial";
+        if (string.Equals(status, "PastDue", StringComparison.OrdinalIgnoreCase)) return "PastDue";
+        return "Active";
+    }
+
+    /// <summary>
     /// No entitlement, a status that does not allow work, or blockAfter in the past = blocked.
     /// A limit that is absent or negative is unlimited.
     /// </summary>

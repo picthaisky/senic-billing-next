@@ -17,7 +17,8 @@ namespace SenicBilling.API.PlatformIntegration;
 /// Access is decided by <see cref="PlatformAccessMiddleware"/> (internal port, address
 /// allow-list, service key), not by a user login, hence [AllowAnonymous].
 /// The platform-owner tenant is never visible here.
-/// The announcement operations are in PlatformIntegrationController.Announcements.cs.
+/// The announcement operations are in PlatformIntegrationController.Announcements.cs, the
+/// legacy import (listLegacyPlans, TenantState.legacy) in PlatformIntegrationController.Legacy.cs.
 /// </summary>
 [Route("internal/platform/v1")]
 [AllowAnonymous]
@@ -57,7 +58,9 @@ public partial class PlatformIntegrationController(
         // Tenants.TaxId is unique: the tax id is printed as the seller's on tax documents.
         OneTenantPerTaxId: true,
         // Shown as banners to tenant users; the product's own announcements are kept apart.
-        SupportsAnnouncements: true));
+        SupportsAnnouncements: true,
+        // GET /legacy/plans and TenantState.legacy (PlatformIntegrationController.Legacy.cs).
+        SupportsLegacyImport: true));
 
     // ── tenants ─────────────────────────────────────────────────────────────
 
@@ -80,8 +83,9 @@ public partial class PlatformIntegrationController(
         var snapshots = await dbContext.TenantEntitlements.AsNoTracking()
             .Where(e => ids.Contains(e.TenantId))
             .ToDictionaryAsync(e => e.TenantId, ct);
+        var legacy = await LegacySubscriptionsAsync(tenants, ct);
 
-        var items = tenants.Select(t => ToState(t, snapshots.GetValueOrDefault(t.Id))).ToList();
+        var items = tenants.Select(t => ToState(t, snapshots.GetValueOrDefault(t.Id), legacy[t.Id])).ToList();
         return Ok(new TenantPageDto(items, total, page, pageSize));
     }
 
@@ -192,7 +196,8 @@ public partial class PlatformIntegrationController(
                 : Invalid(result.Message);
         }
 
-        return StatusCode(StatusCodes.Status201Created, ToState(result.Tenant, null));
+        var legacy = (await LegacySubscriptionsAsync([result.Tenant], ct))[result.Tenant.Id];
+        return StatusCode(StatusCodes.Status201Created, ToState(result.Tenant, null, legacy));
     }
 
     // ── entitlement ─────────────────────────────────────────────────────────
@@ -419,10 +424,11 @@ public partial class PlatformIntegrationController(
     {
         var snapshot = await dbContext.TenantEntitlements.AsNoTracking()
             .FirstOrDefaultAsync(e => e.TenantId == tenant.Id, ct);
-        return ToState(tenant, snapshot);
+        var legacy = await LegacySubscriptionsAsync([tenant], ct);
+        return ToState(tenant, snapshot, legacy[tenant.Id]);
     }
 
-    private static TenantStateDto ToState(Tenant tenant, TenantEntitlement? snapshot) => new()
+    private static TenantStateDto ToState(Tenant tenant, TenantEntitlement? snapshot, LegacySubscriptionDto? legacy) => new()
     {
         TenantId = tenant.Id,
         Name = tenant.CompanyName,
@@ -433,6 +439,7 @@ public partial class PlatformIntegrationController(
         // PostgreSQL keeps microseconds: cut the value the same way before it is first returned,
         // so the answer to a repeated call is identical to the first one.
         CreatedAt = ToUtc(new DateTime(tenant.CreatedAt.Ticks - tenant.CreatedAt.Ticks % 10, tenant.CreatedAt.Kind))!.Value,
+        Legacy = legacy,
         Entitlement = snapshot is null ? null : ToDto(snapshot)
     };
 
