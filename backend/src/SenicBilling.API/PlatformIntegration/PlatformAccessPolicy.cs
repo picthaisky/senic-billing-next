@@ -50,6 +50,32 @@ public sealed class PlatformAccessPolicy
             .ToList();
     }
 
+    /// <summary>
+    /// What is set but cannot be used, for the log at the start. Every such mistake makes the
+    /// integration API answer 404, which looks the same as "off": the platform cannot tell why.
+    /// A value is never repeated: someone may have pasted the key itself where its hash belongs.
+    /// </summary>
+    public static IReadOnlyList<string> Problems(PlatformIntegrationOptions options)
+    {
+        var problems = new List<string>();
+        var hashes = (options.KeyHashes ?? []).Where(h => !string.IsNullOrWhiteSpace(h)).ToList();
+        var networks = (options.AllowedNetworks ?? []).Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
+        var badHashes = hashes.Count(h => ParseHash(h) is null);
+        var badNetworks = networks.Count(n => ParseNetwork(n) is null);
+
+        if (badHashes > 0)
+            problems.Add($"PlatformIntegration:KeyHashes (PLATFORM_KEY_HASH): {badHashes} of {hashes.Count} cannot be used. " +
+                         "Each must be the SHA-256 of a key as 64 hex characters, not the key itself.");
+        if (badNetworks > 0)
+            problems.Add($"PlatformIntegration:AllowedNetworks (PLATFORM_ALLOWED_NETWORK): {badNetworks} of {networks.Count} " +
+                         "is not an address or a CIDR range (e.g. 172.30.0.10/32).");
+        if (hashes.Count > badHashes && networks.Count == badNetworks)
+            problems.Add("PlatformIntegration:AllowedNetworks (PLATFORM_ALLOWED_NETWORK) allows no address, so every call of the platform is answered 404.");
+        if (hashes.Count > 0 && options.InternalPort <= 0)
+            problems.Add("PlatformIntegration:InternalPort (PLATFORM_INTERNAL_PORT) is 0, so the integration API has no port to answer on.");
+        return problems;
+    }
+
     /// <summary>With no usable key hash the integration API is off.</summary>
     public bool IsEnabled => _keyHashes.Count > 0 && _internalPort > 0;
 

@@ -390,6 +390,28 @@ public partial class PlatformIntegrationTests
     }
 
     [Fact]
+    public void Problems_NameWhatIsSetButUnusable_WithoutRepeatingAValue()
+    {
+        const string pastedKey = "a-key-pasted-where-its-hash-belongs-0123456789";
+        var hash = new string('a', 64);
+
+        Assert.Empty(PlatformAccessPolicy.Problems(new PlatformIntegrationOptions()));
+        Assert.Empty(PlatformAccessPolicy.Problems(new PlatformIntegrationOptions { KeyHashes = [hash, ""], AllowedNetworks = ["172.30.0.10/32"] }));
+
+        var key = PlatformAccessPolicy.Problems(new PlatformIntegrationOptions { KeyHashes = [pastedKey], AllowedNetworks = ["172.30.0.10/32"] });
+        Assert.Contains(key, p => p.Contains("PLATFORM_KEY_HASH") && p.Contains("not the key itself"));
+        Assert.DoesNotContain(key, p => p.Contains(pastedKey));
+
+        var network = PlatformAccessPolicy.Problems(new PlatformIntegrationOptions { KeyHashes = [hash], AllowedNetworks = ["172.30.0.10/99"] });
+        Assert.Contains(network, p => p.Contains("PLATFORM_ALLOWED_NETWORK") && p.Contains("CIDR"));
+        Assert.Contains(network, p => p.Contains("allows no address"));
+
+        Assert.Contains(PlatformAccessPolicy.Problems(new PlatformIntegrationOptions { KeyHashes = [hash] }), p => p.Contains("allows no address"));
+        Assert.Contains(PlatformAccessPolicy.Problems(new PlatformIntegrationOptions { KeyHashes = [hash], AllowedNetworks = ["10.0.0.1"], InternalPort = 0 }),
+            p => p.Contains("PLATFORM_INTERNAL_PORT"));
+    }
+
+    [Fact]
     public void AllowList_MatchesCidrSingleAddressAndIpv4MappedIpv6()
     {
         var policy = new PlatformAccessPolicy(new PlatformIntegrationOptions
