@@ -183,8 +183,11 @@ public class AuthController : ControllerBase
             !(await Entitlements.GetAccessAsync(user.TenantId, ct)).MayWork)
         {
             if (Entitlements.IsManagedByPlatform(user.TenantId))
-                return StatusCode(StatusCodes.Status403Forbidden,
-                    SubscriptionInactive.Body(await Entitlements.GetStateAsync(user.TenantId, ct), PlatformOptions));
+            {
+                var blocked = await Entitlements.GetStateAsync(user.TenantId, ct);
+                if (Service<ILogger<AuthController>>() is { } log) BlockedTenantLog.Write(log, user.TenantId, blocked, DateTime.UtcNow);
+                return StatusCode(StatusCodes.Status403Forbidden, SubscriptionInactive.Body(blocked, PlatformOptions));
+            }
 
             return StatusCode(StatusCodes.Status403Forbidden,
                 new ApiResponse<LoginResponse>(false, EntitlementMessages.TenantSuspended, null));

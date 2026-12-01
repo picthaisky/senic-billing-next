@@ -74,8 +74,32 @@ public static class SubscriptionInactive
     };
 }
 
+/// <summary>
+/// Says in the log which tenant was stopped and why, so that after enforcement is switched on an
+/// operator can list the tenants that were blocked. Once per tenant in ten minutes: a blocked
+/// tenant's open pages keep asking.
+/// </summary>
+public static class BlockedTenantLog
+{
+    public static readonly TimeSpan Every = TimeSpan.FromMinutes(10);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, DateTime> Last = new();
+
+    /// <summary>True when the line was written; false when this tenant was reported a moment ago.</summary>
+    public static bool Write(ILogger log, Guid tenantId, EntitlementState state, DateTime utcNow)
+    {
+        if (Last.TryGetValue(tenantId, out var before) && utcNow - before < Every) return false;
+        Last[tenantId] = utcNow;
+        log.LogWarning("Blocked tenant {TenantId}: {Reason} (status {Status}, valid until {ValidUntil:o}, block after {BlockAfter:o})",
+            tenantId, state.BlockedReason ?? "unknown", state.Status ?? "none", state.ValidUntil, state.BlockAfter);
+        return true;
+    }
+
+    /// <summary>For tests: as if nothing was reported yet.</summary>
+    public static void Forget() => Last.Clear();
+}
+
 /// <summary>Runs after authentication and before authorization, for every endpoint.</summary>
-public sealed class TenantGateMiddleware(RequestDelegate next)
+public sealed class TenantGateMiddleware(RequestDelegate next, ILogger<TenantGateMiddleware> log)
 {
     public async Task InvokeAsync(
         HttpContext context, TenantGate gate, IEntitlementService entitlements, IOptions<PlatformIntegrationOptions> options)
@@ -91,6 +115,9 @@ public sealed class TenantGateMiddleware(RequestDelegate next)
             var onlyReads = HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method);
             if (!(support && onlyReads && !context.Request.Path.StartsWithSegments("/hubs")))
             {
+                // Not for support looking in: the tenant's own people are the ones who were stopped.
+                if (!support && Guid.TryParse(context.User.FindFirst(PlatformRoles.TenantIdClaim)?.Value, out var blockedTenant))
+                    BlockedTenantLog.Write(log, blockedTenant, block, DateTime.UtcNow);
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 await context.Response.WriteAsJsonAsync(
                     SubscriptionInactive.Body(block, options.Value, support), context.RequestAborted);

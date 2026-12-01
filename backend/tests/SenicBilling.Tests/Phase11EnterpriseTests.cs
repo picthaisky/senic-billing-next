@@ -20,6 +20,12 @@ namespace SenicBilling.Tests;
 
 public class Phase11EnterpriseTests
 {
+    // Payments and reversals are posted on the day they happen, which is today. The documents of
+    // the tests that read a month's statements are therefore dated in the current month, whatever
+    // month the tests run in.
+    private static DateTime MonthStart => new(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static DateTime MonthEnd => MonthStart.AddMonths(1).AddDays(-1);
+
     private sealed class StubNumberGenerator : IDocumentNumberGeneratorService
     {
         private int _seq = 1;
@@ -317,7 +323,7 @@ public class Phase11EnterpriseTests
             TenantId = tenantId,
             PoNumber = "PO-202611-0001",
             VendorName = "โรงงาน",
-            OrderDate = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc),
+            OrderDate = MonthStart,
             Status = PurchaseOrderStatus.Received,
             Lines =
             [
@@ -341,7 +347,7 @@ public class Phase11EnterpriseTests
             TenantId = tenantId,
             DocumentType = DocumentType.TaxInvoice,
             DocumentNumber = "INV-202611-0001",
-            DocumentDate = new DateTime(2026, 11, 5, 0, 0, 0, DateTimeKind.Utc),
+            DocumentDate = MonthStart,
             CustomerName = "ลูกค้าทั่วไป",
             CreatedBy = "Somchai Sale",
             Status = DocumentStatus.Issued,
@@ -388,7 +394,7 @@ public class Phase11EnterpriseTests
         // Owner capital injection 50,000 + sales invoice + cash settlement
         await ctrl.CreateManualJournal(
             new CreateJournalEntryRequest(
-                new DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc),
+                MonthStart,
                 "ทุนจดทะเบียน",
                 [new CreateJournalLineRequest(cashAcc.Id, 50000m, 0m, null), new CreateJournalLineRequest(capAcc.Id, 0m, 50000m, null)]),
             CancellationToken.None);
@@ -398,22 +404,22 @@ public class Phase11EnterpriseTests
         await accounting.PostPaymentAsync(inv, 6420m, "Somchai Sale");
 
         // Balance Sheet equation check
-        var bsRes = await ctrl.GetBalanceSheet(new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc), CancellationToken.None);
+        var bsRes = await ctrl.GetBalanceSheet(MonthEnd, CancellationToken.None);
         var bs = Assert.IsType<ApiResponse<BalanceSheetDto>>(Assert.IsType<OkObjectResult>(bsRes.Result).Value).Data!;
         Assert.True(bs.IsBalanced);
         Assert.Equal(bs.TotalAssets, bs.TotalLiabilitiesAndEquity);
         Assert.Equal(56420m, bs.TotalAssets); // 50,000 capital cash + 6,420 collected cash
 
         // Cash Flow Direct Method continuity check
-        var cfRes = await ctrl.GetCashFlow(2026, 11, CancellationToken.None);
+        var cfRes = await ctrl.GetCashFlow(MonthStart.Year, MonthStart.Month, CancellationToken.None);
         var cf = Assert.IsType<ApiResponse<CashFlowStatementDto>>(Assert.IsType<OkObjectResult>(cfRes.Result).Value).Data!;
         Assert.Equal(cf.OpeningCashBalance + cf.NetCashFlow, cf.EndingCashBalance);
         Assert.Equal(56420m, cf.EndingCashBalance);
 
         // Sales & Margin report check (Product 1: 5*600=3000, Product 2 PO fallback: 2*200=400)
         var marginRes = await ctrl.GetSalesMargin(
-            new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc),
-            new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc),
+            MonthStart,
+            MonthEnd,
             CancellationToken.None);
         var margin = Assert.IsType<ApiResponse<SalesMarginReportDto>>(Assert.IsType<OkObjectResult>(marginRes.Result).Value).Data!;
         Assert.Equal(6000m, margin.TotalRevenue);
@@ -424,7 +430,7 @@ public class Phase11EnterpriseTests
 
         // Export Financial Statements Excel workbook validation
         var excelFile = Assert.IsType<FileContentResult>(
-            await ctrl.ExportFinancialStatementsExcel(new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc), 2026, CancellationToken.None));
+            await ctrl.ExportFinancialStatementsExcel(MonthEnd, MonthStart.Year, CancellationToken.None));
         using var ms = new MemoryStream(excelFile.FileContents);
         using var wb = new XLWorkbook(ms);
         Assert.True(wb.Worksheets.Contains("งบดุล (Balance Sheet)"));
