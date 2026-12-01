@@ -214,6 +214,11 @@ if (!storageCredentials.Configured)
 }
 
 SelfSignup.LogProblems(app.Configuration, app.Logger);
+foreach (var problem in SenicBilling.API.PlatformIntegration.PlatformAccessPolicy.Problems(
+             app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<SenicBilling.Infrastructure.Entitlements.PlatformIntegrationOptions>>().Value))
+{
+    app.Logger.LogError("The tenants platform cannot reach this product: {Problem}", problem);
+}
 
 // ──────────────────────────────────────────────
 // Middleware Pipeline
