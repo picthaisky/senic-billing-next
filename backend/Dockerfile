@@ -23,7 +23,14 @@ RUN dotnet publish "SenicBilling.API.csproj" -c Release -o /app/publish /p:UseAp
 # ──────────────────────────────────────────────
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends curl fontconfig fonts-thai-tlwg && rm -rf /var/lib/apt/lists/*
+# Ubuntu's main package servers are sometimes unreachable for an hour (1 Dec 2026: every build
+# failed here). Then the same packages are taken from Canonical's mirror in Azure; apt checks
+# their signatures either way. Without the timeouts one dead server holds a build for minutes.
+RUN set -eu; \
+    fetch() { apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 \
+        && apt-get install -y --no-install-recommends curl fontconfig fonts-thai-tlwg; }; \
+    fetch || { sed -i -E 's#https?://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#g' /etc/apt/sources.list.d/ubuntu.sources; fetch; }; \
+    rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/publish .
 
 # Which build this is (for example sha-0123abc). The health endpoints return it in the
