@@ -16,6 +16,12 @@ namespace SenicBilling.Tests;
 
 public class Phase10PurchaseWarehouseAccountingTests
 {
+    // Payments and reversals are posted on the day they happen, which is today. The documents of
+    // the tests that read a month's statements are therefore dated in the current month, whatever
+    // month the tests run in.
+    private static DateTime MonthStart => new(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static DateTime MonthEnd => MonthStart.AddMonths(1).AddDays(-1);
+
     private sealed class StubNumberGenerator : IDocumentNumberGeneratorService
     {
         private int _seq = 1;
@@ -370,7 +376,7 @@ public class Phase10PurchaseWarehouseAccountingTests
             TenantId = tenantId,
             DocumentType = DocumentType.CreditNote,
             DocumentNumber = "CN-202611-0001",
-            DocumentDate = new DateTime(2026, 11, 13, 0, 0, 0, DateTimeKind.Utc),
+            DocumentDate = MonthStart,
             CustomerName = "บจก. ลูกค้า",
             Status = DocumentStatus.Issued,
             TotalBeforeVat = 1000m,
@@ -394,9 +400,9 @@ public class Phase10PurchaseWarehouseAccountingTests
         expCtrl.ControllerContext.HttpContext.RequestServices = provider;
 
         var expCreateRes = await expCtrl.Create(new CreateExpenseRequest(
-            ExpenseDate: new DateTime(2026, 11, 13, 0, 0, 0, DateTimeKind.Utc),
+            ExpenseDate: MonthStart,
             TaxInvoiceNumber: "TAX-01",
-            TaxInvoiceDate: new DateTime(2026, 11, 13, 0, 0, 0, DateTimeKind.Utc),
+            TaxInvoiceDate: MonthStart,
             VendorName: "ร้านอุปกรณ์",
             VendorTaxId: "0105559998888",
             VendorBranch: "00000",
@@ -421,7 +427,7 @@ public class Phase10PurchaseWarehouseAccountingTests
 
         var accCtrl = new AccountingController(db, accounting, numGen);
         SetUserTenantContext(accCtrl, tenantId);
-        var pnlRes = await accCtrl.GetProfitLoss(2026, 11, CancellationToken.None);
+        var pnlRes = await accCtrl.GetProfitLoss(MonthStart.Year, MonthStart.Month, CancellationToken.None);
         var pnl = Assert.IsType<ApiResponse<ProfitLossDto>>(Assert.IsType<OkObjectResult>(pnlRes.Result).Value).Data!;
         Assert.Equal(0m, pnl.TotalExpense);
         Assert.Equal(-1000m, pnl.TotalRevenue);
