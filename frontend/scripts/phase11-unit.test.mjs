@@ -89,6 +89,8 @@ test('DevOps Docker healthchecks and CI/CD test gates are configured', () => {
   assert.match(workflow, /dotnet test/);
   assert.match(workflow, /npm run lint/);
   assert.match(workflow, /npm run build/);
-  assert.match(workflow, /needs:\s*quality-checks/);
+  // Images are built only after the checks and the integration contract job have passed.
+  assert.match(workflow, /needs:\s*\[quality-checks,\s*contract\]/);
+  assert.match(workflow, /run: node ops\/contract-check\.mjs/);
 });
 
