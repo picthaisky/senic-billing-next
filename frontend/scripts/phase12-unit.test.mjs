@@ -42,8 +42,8 @@ test('Admin Frontend CSS @import ordering and Phase 12 Super Admin routes are co
   assert.match(tenantsList, /documentsCreatedThisMonth/);
 });
 
-test('CI/CD quality-checks runs unit tests and Playwright E2E', () => {
-  const ci = readProjectFile('.github/workflows/ci-cd.yml');
+test('CI runs unit tests and Playwright E2E', () => {
+  const ci = readProjectFile('.github/workflows/ci.yml');
   assert.match(ci, /npx playwright install chromium --with-deps/);
   assert.match(ci, /npm run test:e2e/);
 });

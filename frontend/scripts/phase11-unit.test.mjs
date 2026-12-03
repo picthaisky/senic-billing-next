@@ -76,8 +76,9 @@ test('Document Approval, 1-click Payment Reminder, CostPrice, and Admin Tenant B
 });
 
 test('DevOps Docker healthchecks and CI/CD test gates are configured', () => {
-  const compose = readRel('docker-compose.yml');
-  const workflow = readRel('.github/workflows/ci-cd.yml');
+  const compose = readRel('deploy/docker-compose.yml');
+  const workflow = readRel('.github/workflows/ci.yml');
+  const deployWorkflow = readRel('.github/workflows/deploy.yml');
   const backendDocker = readRel('backend/Dockerfile');
 
   assert.match(compose, /pg_isready/);
@@ -85,12 +86,13 @@ test('DevOps Docker healthchecks and CI/CD test gates are configured', () => {
   assert.match(compose, /service_healthy/);
   assert.match(backendDocker, /curl/);
 
-  assert.match(workflow, /quality-checks:/);
   assert.match(workflow, /dotnet test/);
   assert.match(workflow, /npm run lint/);
   assert.match(workflow, /npm run build/);
-  // Images are built only after the checks and the integration contract job have passed.
-  assert.match(workflow, /needs:\s*\[quality-checks,\s*contract\]/);
-  assert.match(workflow, /run: node ops\/contract-check\.mjs/);
+  // Images are built only after every check of ci.yml, the integration contract job included, has passed.
+  assert.match(deployWorkflow, /test:\s*\n\s*uses: \.\/\.github\/workflows\/ci\.yml/);
+  assert.match(deployWorkflow, /images:\s*\n\s*name: .*\n\s*needs: test/);
+  assert.match(workflow, /contract:/);
+  assert.match(workflow, /run: node deploy\/contract-check\.mjs/);
 });
 

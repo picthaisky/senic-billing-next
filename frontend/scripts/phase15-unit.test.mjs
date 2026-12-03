@@ -172,13 +172,13 @@ test('Phase 15 backend payment callback, MinIO logo fallback, upload magic-bytes
   );
   assert.match(tenantsCtrl, /HasSupportedLogoHeader/);
 
-  const compose = fs.readFileSync(path.join(repoRoot, 'docker-compose.yml'), 'utf8');
+  const compose = fs.readFileSync(path.join(repoRoot, 'deploy', 'docker-compose.yml'), 'utf8');
   assert.match(compose, /senic-app-data:\/app\/App_Data/);
   assert.match(compose, /Minio__BucketName/);
   assert.match(compose, /App__FrontendBaseUrl/);
   assert.match(compose, /App__AdminBaseUrl/);
 
-  const stackEnv = fs.readFileSync(path.join(repoRoot, 'stack.env.example'), 'utf8');
+  const stackEnv = fs.readFileSync(path.join(repoRoot, 'deploy', 'stack.env.example'), 'utf8');
   assert.match(stackEnv, /APP_FRONTEND_BASE_URL/);
   assert.match(stackEnv, /APP_ADMIN_BASE_URL/);
 

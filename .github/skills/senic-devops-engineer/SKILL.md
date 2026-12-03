@@ -8,7 +8,7 @@ argument-hint: 'Deployment, Docker, or CI/CD task'
 
 ## When to Use
 
-- Modifying Dockerfiles or `docker-compose.yml`.
+- Modifying Dockerfiles or anything under `deploy/` (`deploy/docker-compose.yml`, `deploy/portainer.mjs`; operator guide `deploy/README.md`).
 - Updating GitHub Actions CI/CD workflows.
 - Configuring environment variables or deployment readiness.
 - Designing health checks or rollback plans.

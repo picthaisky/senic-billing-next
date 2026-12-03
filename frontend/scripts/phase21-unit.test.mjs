@@ -108,11 +108,11 @@ test('Phase 21 bundled Thai PDF fonts, Dockerfile font packages & Gemini/e-Tax c
   assert.match(dockerfile, /fonts-thai-tlwg/);
   assert.match(dockerfile, /fontconfig/);
 
-  const compose = fs.readFileSync(path.join(repoRoot, 'docker-compose.yml'), 'utf8');
+  const compose = fs.readFileSync(path.join(repoRoot, 'deploy', 'docker-compose.yml'), 'utf8');
   assert.match(compose, /Gemini__Model/);
   assert.match(compose, /ETax__CertificatePath/);
 
-  const stackEnv = fs.readFileSync(path.join(repoRoot, 'stack.env.example'), 'utf8');
+  const stackEnv = fs.readFileSync(path.join(repoRoot, 'deploy', 'stack.env.example'), 'utf8');
   assert.match(stackEnv, /GEMINI_MODEL=/);
   assert.match(stackEnv, /ETAX_CERT_PATH=/);
 });

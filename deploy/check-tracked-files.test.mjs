@@ -1,4 +1,4 @@
-// Run: node --test "ops/*.test.mjs"
+// Run: node --test deploy/*.test.mjs
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -45,6 +45,8 @@ test('ordinary files are left alone', () => {
     'stack.env.example',
     'frontend/.env.example',
     'docker-compose.yml',
+    'deploy/docker-compose.yml',
+    'deploy/docker-compose.admin.yml',
     'backend/src/SenicBilling.API/Program.cs',
     'backend/src/SenicBilling.API/appsettings.json',
     'frontend/src/components/bindings/objects.ts',

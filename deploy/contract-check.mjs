@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Does this product's real program answer the tenants platform as the integration contract says?
 //
-//   node ops/contract-check.mjs [--keep]
+//   node deploy/contract-check.mjs [--keep]
 //
 // Builds the API image from this checkout, starts it on an empty PostgreSQL in a throw-away
-// stack (ops/contract-check.compose.yml), and runs contracts/tools/check-product.mjs against
+// stack (deploy/contract-check.compose.yml), and runs contracts/tools/check-product.mjs against
 // its internal port from the one address the stack allows, with writes. Everything is removed
 // afterwards, also on failure; --keep leaves the stack up to look at.
 //

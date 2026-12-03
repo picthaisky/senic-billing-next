@@ -1,0 +1,166 @@
+name: Deploy
+
+# main -> CI (ci.yml) -> three images on GHCR (sha-<12> and latest) -> Portainer redeploys the
+# Git-based stack -> the health address must report the new build. Once deployment is set up, a
+# run is green only if all of that happened. Before it is, the run is green and has the job
+# "Nothing was deployed".
+# Setup (GitHub environment "production", Portainer stack): deploy/README.md,
+# "ขั้นที่ 4: ตั้งค่าการ deploy อัตโนมัติ"
+on:
+  push:
+    branches: [main]
+    paths:
+      - backend/**
+      - frontend/**
+      - admin-frontend/**
+      - contracts/**
+      - deploy/**
+      - .github/workflows/deploy.yml
+      - .github/workflows/ci.yml
+  workflow_dispatch:
+
+# One deployment at a time, in order. A running deployment is never cancelled half-way, so two
+# merges close together cannot mix the images of two commits.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  images:
+    name: Build ${{ matrix.name }} image
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - name: backend
+            context: backend
+          - name: frontend
+            context: frontend
+          - name: admin-frontend
+            context: admin-frontend
+    outputs:
+      tag: ${{ steps.vars.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Image name and tag
+        id: vars
+        run: |
+          # Registry paths must be lower case. Each commit gets its own tag, shared by all three
+          # images, next to "latest". The names are those deploy/docker-compose.yml runs.
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "image=ghcr.io/${owner}/senic-billing-next-${{ matrix.name }}" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          push: true
+          tags: |
+            ${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.tag }}
+            ${{ steps.vars.outputs.image }}:latest
+          # The backend reports this value from its health endpoints (X-App-Version). The web
+          # images do not read it.
+          build-args: ${{ matrix.name == 'backend' && format('APP_VERSION={0}', steps.vars.outputs.tag) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,scope=${{ matrix.name }},mode=max
+
+      - name: Released image
+        run: |
+          echo "\`${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.tag }}\` (set IMAGE_TAG to \`${{ steps.vars.outputs.tag }}\` to pin or roll back to this release)." >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy with Portainer
+    needs: images
+    runs-on: ubuntu-latest
+    # Secrets and variables live in this GitHub environment; add required reviewers to it to
+    # make deployments wait for approval.
+    environment: production
+    # Portainer may take up to DEPLOY_TIMEOUT_SECONDS (900) to answer, and the new version up to
+    # HEALTH_TIMEOUT_SECONDS (600) to report itself.
+    timeout-minutes: 40
+    env:
+      IMAGE_TAG: ${{ needs.images.outputs.tag }}
+      # What the health address must report at the end. The webhook deploys the tag the stack
+      # is set to ("latest" = this same build); a stack pinned to another tag fails this job, as
+      # it should.
+      EXPECTED_VERSION: ${{ needs.images.outputs.tag }}
+    outputs:
+      configured: ${{ steps.portainer.outputs.configured }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # Until Portainer is set up there is nothing to deploy to. The images are built and
+      # pushed all the same; the run says that nothing was deployed instead of failing, so that
+      # a red run on main always means something is broken. Once it is set up (or half set
+      # up), this step fails, before anything changes, if the result could not be verified.
+      - name: Is there anything to deploy to?
+        id: portainer
+        env:
+          PORTAINER_URL: ${{ secrets.PORTAINER_URL }}
+          PORTAINER_API_KEY: ${{ secrets.PORTAINER_API_KEY }}
+          PORTAINER_WEBHOOK_URL: ${{ secrets.PORTAINER_WEBHOOK_URL }}
+          # e.g. https://billing.example.com/api/health. Required once deployment is set up.
+          HEALTH_URL: ${{ vars.HEALTH_URL }}
+        run: node deploy/portainer.mjs preflight
+
+      - name: Redeploy the stack
+        # Refused (an error answer, a stack on another compose path, ...): fails, nothing was
+        # deployed. Sent but not answered in time, or answered 502/504: the outcome is unknown,
+        # and the next step decides.
+        if: ${{ steps.portainer.outputs.configured == 'true' }}
+        env:
+          # With an API key: pins the stack to this commit's images (IMAGE_TAG).
+          PORTAINER_URL: ${{ secrets.PORTAINER_URL }}
+          PORTAINER_API_KEY: ${{ secrets.PORTAINER_API_KEY }}
+          PORTAINER_STACK_NAME: ${{ vars.PORTAINER_STACK_NAME }}
+          PORTAINER_STACK_ID: ${{ vars.PORTAINER_STACK_ID }}
+          # Without one: the stack's GitOps webhook, which redeploys the tag the stack is set to.
+          PORTAINER_WEBHOOK_URL: ${{ secrets.PORTAINER_WEBHOOK_URL }}
+          DEPLOY_TIMEOUT_SECONDS: ${{ vars.DEPLOY_TIMEOUT_SECONDS }}
+          HEALTH_URL: ${{ vars.HEALTH_URL }}
+        run: node deploy/portainer.mjs deploy
+
+      - name: Wait for the new version
+        # Fails unless the health address reports exactly this build in time.
+        if: ${{ steps.portainer.outputs.configured == 'true' }}
+        env:
+          HEALTH_URL: ${{ vars.HEALTH_URL }}
+          HEALTH_TIMEOUT_SECONDS: ${{ vars.HEALTH_TIMEOUT_SECONDS }}
+        run: node deploy/portainer.mjs wait-healthy
+
+  # A name to see in the run and in the list of checks. The job above is green in this case
+  # too, and GitHub may list it as a deployment to "production" because it uses that
+  # environment.
+  not-deployed:
+    name: Nothing was deployed
+    needs: deploy
+    if: ${{ needs.deploy.outputs.configured == 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Deployment is not set up. The images were built and pushed, but the running stack was not touched. See deploy/README.md."

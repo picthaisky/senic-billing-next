@@ -145,7 +145,7 @@ Argus coordinates verification:
 
 - Frontend: `cd frontend && npm run build` or `npm run lint` for UI changes
 - Backend: `cd backend && dotnet build SenicBilling.slnx` for API/domain/infrastructure changes
-- Docker/deploy: validate `docker-compose.yml`, Dockerfiles, and workflow syntax as applicable
+- Docker/deploy: `node --test deploy/*.test.mjs`, plus Dockerfiles and workflow syntax as applicable
 - Financial logic: use fixed VAT and rounding test vectors
 - Tenant isolation: test same endpoint with different tenant claims/data where possible
 

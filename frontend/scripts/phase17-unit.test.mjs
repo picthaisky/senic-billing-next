@@ -87,7 +87,7 @@ test('Phase 17: Super Admin Portal supports TH/EN AdminLocaleContext and unlimit
   assert.doesNotMatch(packagesPage, /min=\{1\}/);
 
   const workflow = fs.readFileSync(
-    path.join(repoRoot, '.github', 'workflows', 'ci-cd.yml'),
+    path.join(repoRoot, '.github', 'workflows', 'ci.yml'),
     'utf8'
   );
   assert.match(workflow, /runs-on:\s*ubuntu-24\.04/);
