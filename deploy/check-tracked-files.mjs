@@ -5,7 +5,7 @@
 // `git add -f`. It also fails when a tracked appsettings*.json holds a value for a key that
 // must be set per installation; only the file and the key name are printed.
 //
-// Run from anywhere inside the repository: node ops/check-tracked-files.mjs
+// Run from anywhere inside the repository: node deploy/check-tracked-files.mjs
 // To fix a finding: git rm --cached <path>   (the local copy stays)
 
 import { execFileSync } from 'node:child_process'

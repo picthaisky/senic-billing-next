@@ -15,7 +15,9 @@ RUN npm run build
 # ──────────────────────────────────────────────
 # Runtime Stage (Nginx)
 # ──────────────────────────────────────────────
-FROM nginx:alpine
+# Pinned: nginx:alpine moves under a release without a commit. 1.31 is what nginx:alpine
+# was on 3 Dec 2026 (the same image), so pinning changed nothing that runs.
+FROM nginx:1.31-alpine
 
 # Remove default nginx static assets
 RUN rm -rf /usr/share/nginx/html/*

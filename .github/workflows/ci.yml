@@ -1,0 +1,155 @@
+name: CI
+
+# Runs on every pull request. deploy.yml calls it too for pushes to main, so nothing is
+# deployed unless these checks pass on the exact commit being deployed.
+# Guide: deploy/README.md
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces its older run. A run for main is never cancelled.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend:
+    name: Backend build and tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore, build and test
+        working-directory: backend
+        run: |
+          dotnet restore SenicBilling.slnx
+          dotnet build SenicBilling.slnx --no-restore
+          dotnet test SenicBilling.slnx --no-build --verbosity normal
+
+  frontend:
+    name: Frontend lint, build, unit and E2E tests
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+      - name: Install the browser for Playwright
+        run: npx playwright install chromium --with-deps || (PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 npx playwright install chromium)
+      - run: npm run test:e2e
+
+  admin-frontend:
+    name: Admin frontend lint, unit, build and E2E tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            admin-frontend/package-lock.json
+
+      # The admin E2E tests run the Playwright of frontend/ (admin-frontend/playwright.config.ts
+      # and its test:e2e script), so that one is installed first, with its browser.
+      - name: Install Playwright from frontend/
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install chromium --with-deps || (PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 npx playwright install chromium)
+
+      - name: Lint, unit tests, build and E2E tests
+        working-directory: admin-frontend
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm run build
+          npm run test:e2e
+
+  contract:
+    name: Integration contract
+    # The real backend on an empty database, asked what the tenants platform asks, and every
+    # answer checked against contracts/product-integration.v1.yaml (a copy of the platform's file).
+    # Needs Docker: the only job here that starts containers.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: The integration API answers as the contract says
+        run: node deploy/contract-check.mjs
+
+  deploy-files:
+    name: Deployment files
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: No local-only files are tracked
+        # Environment files, editor history and build output must never be committed.
+        run: node deploy/check-tracked-files.mjs
+
+      - name: Test the Portainer script, the stack file and the guide
+        # compose.test.mjs reads the stack through `docker compose config` (no container is
+        # started): ports, required variables, and the names that must never change.
+        run: node --test deploy/*.test.mjs
+
+      - name: Validate the stack file
+        # Placeholder values: this checks the syntax and that the required variables are wired.
+        env:
+          COMPOSE_DISABLE_ENV_FILE: '1'
+          DB_PASSWORD: placeholder
+          MINIO_ROOT_USER: placeholder
+          MINIO_ROOT_PASSWORD: placeholder
+          JWT_SECRET: placeholder
+        run: |
+          docker compose -f deploy/docker-compose.yml config --quiet
+          docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.admin.yml config --quiet
+
+  # A migration that main already has may be on a database: it must never change again
+  # (deploy/README.md, "กติกาของ migration").
+  migrations:
+    name: Published migrations are unchanged
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # With history, to have what it is compared with.
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - run: node deploy/check-migrations.mjs "$BASE"
+        env:
+          # On main itself: main as it was before this push. Pull requests: main.
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'origin/main' }}

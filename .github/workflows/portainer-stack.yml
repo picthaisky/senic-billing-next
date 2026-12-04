@@ -1,0 +1,63 @@
+name: Create Portainer stack
+
+# Run once, by hand, to create the Git-based stack in Portainer. After that, deploy.yml keeps
+# it up to date. Creating the stack in the Portainer UI instead works just as well; both ways
+# are described in deploy/README.md, "ขั้นที่ 3: สร้าง stack (ทำครั้งเดียว)".
+# It never changes a stack that exists: one with the same name, or one already deployed from
+# this repository, stops it with a message.
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Image tag to start with (latest, or sha-<12>; the images must already exist on GHCR)
+        default: latest
+        required: true
+      enable_webhook:
+        description: Also create a GitOps webhook (only needed to deploy without an API key)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  create:
+    name: Create stack
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Create the stack from this repository
+        env:
+          PORTAINER_URL: ${{ secrets.PORTAINER_URL }}
+          PORTAINER_API_KEY: ${{ secrets.PORTAINER_API_KEY }}
+          PORTAINER_ENDPOINT_ID: ${{ vars.PORTAINER_ENDPOINT_ID }}
+          # Required: the stack's name is part of every volume name (<name>_senic-pgdata, ...).
+          PORTAINER_STACK_NAME: ${{ vars.PORTAINER_STACK_NAME }}
+          PORTAINER_ENABLE_WEBHOOK: ${{ inputs.enable_webhook }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          REPO_REF: refs/heads/main
+          COMPOSE_PATH: deploy/docker-compose.yml
+          # Only for a private repository: a token Portainer can read the repository with.
+          GIT_USERNAME: ${{ vars.PORTAINER_GIT_USERNAME }}
+          GIT_TOKEN: ${{ secrets.PORTAINER_GIT_TOKEN }}
+          # Variables of the stack (deploy/stack.env.example). The four secrets are required;
+          # every other variable can be added in Portainer afterwards.
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          IMAGE_REGISTRY: ${{ vars.IMAGE_REGISTRY }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          MINIO_ROOT_USER: ${{ secrets.MINIO_ROOT_USER }}
+          MINIO_ROOT_PASSWORD: ${{ secrets.MINIO_ROOT_PASSWORD }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          APP_FRONTEND_BASE_URL: ${{ vars.APP_FRONTEND_BASE_URL }}
+          APP_ADMIN_BASE_URL: ${{ vars.APP_ADMIN_BASE_URL }}
+          BACKEND_PORT: ${{ vars.BACKEND_PORT }}
+          FRONTEND_PORT: ${{ vars.FRONTEND_PORT }}
+          ADMIN_FRONTEND_PORT: ${{ vars.ADMIN_FRONTEND_PORT }}
+          STACK_SUBNET: ${{ vars.STACK_SUBNET }}
+        run: node deploy/portainer.mjs create

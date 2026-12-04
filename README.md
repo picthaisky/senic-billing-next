@@ -103,11 +103,16 @@ senic-billing-next/
 │   ├── src/                              # Components, Hooks, Pages, Services
 │   ├── nginx.conf                        # Reverse proxy rules
 │   └── Dockerfile                        # Node + Nginx Multi-stage build
-├── .github/workflows/ci-cd.yml           # GitHub Actions Pipeline
-├── ops/                                  # Checks of the stack file, and the deploy step of CI
-├── docker-compose.yml                    # Portainer Stack Deployment
-├── docker-compose.admin.yml              # Optional: loopback-only ports for administration
-└── stack.env.example                     # Environment Variables Template (names and placeholders only)
+├── .github/workflows/
+│   ├── ci.yml                            # ตรวจทุก pull request (และถูกเรียกจาก deploy.yml)
+│   ├── deploy.yml                        # merge เข้า main: ตรวจ → build images → deploy ผ่าน Portainer
+│   └── portainer-stack.yml               # สร้าง stack ใน Portainer ครั้งแรก (กดเอง)
+└── deploy/                               # ทุกอย่างของการ deploy อยู่ที่นี่ คู่มือ: deploy/README.md
+    ├── docker-compose.yml                # Portainer Git stack (Services, Database, MinIO, Backups)
+    ├── docker-compose.admin.yml          # (ทางเลือก) เปิดพอร์ต Database/MinIO เฉพาะ 127.0.0.1
+    ├── stack.env.example                 # รายชื่อตัวแปรของ stack พร้อมค่าตัวอย่าง (ไม่มีค่าลับ)
+    ├── portainer.mjs                     # create / preflight / deploy / wait-healthy ที่ CI เรียก
+    └── *.test.mjs, check-*.mjs           # การตรวจไฟล์ deploy: node --test deploy/*.test.mjs
 ```
 
 ---
@@ -122,7 +127,7 @@ senic-billing-next/
 
 ### 0. ฐานข้อมูลและที่เก็บไฟล์สำหรับเครื่องนักพัฒนา
 
-Backend ไม่มีรหัสผ่านฐานข้อมูลหรือ Storage credentials ฝังอยู่ในโค้ดอีกต่อไป และ `docker-compose.yml`
+Backend ไม่มีรหัสผ่านฐานข้อมูลหรือ Storage credentials ฝังอยู่ในโค้ดอีกต่อไป และ `deploy/docker-compose.yml`
 เป็น Stack สำหรับ Production (ไม่เปิดพอร์ตของ PostgreSQL / MinIO ออกมา) ดังนั้นสำหรับการพัฒนาให้รัน
 สองบริการนี้เอง โดย **ตั้งค่าของคุณเอง** (อย่าใช้ค่าจริงของ Production) แล้วส่งให้ Backend ผ่าน
 Environment Variables:
@@ -152,9 +157,9 @@ export Minio__SecretKey="$DEV_STORAGE_PASSWORD"
 - แทน `ConnectionStrings__DefaultConnection` จะตั้งแยกส่วนเป็น `Database__Host`, `Database__Port`,
   `Database__Name`, `Database__Username`, `Database__Password` ก็ได้ (รหัสผ่านมีอักขระพิเศษได้)
 - โปรเจกต์นี้ไม่ได้ใช้ `dotnet user-secrets` ให้ใช้ Environment Variables ตามด้านบน
-- ไฟล์ `stack.env.example` ไม่ถูกอ่านโดย `dotnet run` หากต้องการลองทั้ง Stack ด้วย Docker Compose
+- ไฟล์ `deploy/stack.env.example` ไม่ถูกอ่านโดย `dotnet run` หากต้องการลองทั้ง Stack ด้วย Docker Compose
   ให้คัดลอกไปไว้ **นอกโฟลเดอร์ Repository** แล้วใช้ `docker compose --env-file <ไฟล์นั้น>`
-  (ต้องการ Docker network `senic-internal` และ Images จาก GHCR; ดู `docs/operations-release-notes.md`)
+  (ต้องการ Docker network `senic-internal` และ Images จาก GHCR; ดู `deploy/README.md` หัวข้อ "ทดสอบ stack ในเครื่อง")
 
 ### 1. การรันฝั่ง Backend
 ```bash
@@ -197,12 +202,18 @@ npm run dev
 
 ## 🚀 การ Deploy ด้วย CI/CD & Portainer
 
-ระบบนี้ได้เตรียม Pipeline การ Deploy อัตโนมัติเอาไว้เรียบร้อยแล้ว:
-1. เมื่อทำการ **Push/Merge** โค้ดเข้าสู่ Branch `main`
-2. **GitHub Actions** จะทำงาน (`.github/workflows/ci-cd.yml`) โดยการ Build Docker Images ทั้ง 3 ส่วน (Backend, Frontend, Admin Frontend)
-3. อัปโหลด Images ไปที่ **GitHub Container Registry (GHCR)**
-4. ส่ง HTTP POST ผ่าน Webhook ไปยัง **Portainer** เพื่อทำการ Pull Image ใหม่และ Restart Container อัตโนมัติ (อ่านรายละเอียดเพิ่มเติมในไฟล์ `docker-compose.yml`, `stack.env.example` และ `docs/operations-release-notes.md`)
+**คู่มือฉบับเต็มสำหรับผู้ดูแลระบบอยู่ที่ [`deploy/README.md`](deploy/README.md)** (ภาษาไทย ทุกขั้นตอน
+พร้อมวิธีตรวจและวิธีย้อนกลับ) ถ้า stack ใน Portainer ยังชี้ไปที่ `docker-compose.yml` ที่ราก repository ให้ทำหัวข้อ
+"ย้ายจากรูปแบบเดิม (ทำครั้งเดียว)" ก่อน merge ครั้งแรก
 
-> **หมายเหตุ:** โปรดกำหนด `PORTAINER_WEBHOOK_URL` ใน GitHub Secrets ก่อนใช้งาน CI/CD และกำหนดตัวแปร `HEALTH_URL` (เช่น `https://<โดเมน>/api/health`) เพื่อให้ขั้นตอน Deploy ยืนยันเวอร์ชันที่กำลังทำงานจริง
->
-> **ค่าที่ใช้จริงบน Production อยู่ใน Environment Variables ของ Stack ใน Portainer เท่านั้น** ไฟล์ `stack.env.example` เป็นเพียงรายชื่อตัวแปรพร้อมค่าตัวอย่าง ไม่มีอะไรอ่านไฟล์ `stack.env` ตอน Deploy และห้ามนำไฟล์ `stack.env` เข้า git (CI จะไม่ผ่าน) ขั้นตอนสำหรับผู้ดูแลระบบ: `docs/operations-release-notes.md`
+ลำดับเมื่อมีการ merge เข้า `main`:
+
+1. **`ci.yml`** ทำงานกับทุก pull request: backend, frontend, admin-frontend (รวม Playwright E2E), contract,
+   ไฟล์ deploy (`node --test deploy/*.test.mjs`, `docker compose config`) และกติกาของ migration
+2. **`deploy.yml`** ทำงานเมื่อ push เข้า `main` (หรือกด Run workflow): เรียก `ci.yml` อีกครั้ง →
+   build images ทั้ง 3 ตัวขึ้น **GHCR** ด้วย tag `sha-<12 ตัวแรกของ commit>` และ `latest`
+3. job **Deploy with Portainer** (environment `production`) สั่ง Portainer ดึง Git และ redeploy stack ด้วย
+   `IMAGE_TAG` ใหม่ แล้วรอจนที่อยู่ `HEALTH_URL` ตอบเวอร์ชันใหม่ (header `X-App-Version`) จึงถือว่า deploy สำเร็จ
+4. ถ้ายังไม่ได้ตั้งค่าการเชื่อม Portainer จะได้ job **Nothing was deployed** แทน (images ถูก build แล้ว แต่ไม่มีอะไรถูก deploy)
+
+> **ค่าที่ใช้จริงบน Production อยู่ใน Environment Variables ของ Stack ใน Portainer เท่านั้น** ไฟล์ `deploy/stack.env.example` เป็นเพียงรายชื่อตัวแปรพร้อมค่าตัวอย่าง ไม่มีอะไรอ่านไฟล์ `stack.env` ตอน Deploy และห้ามนำไฟล์ `stack.env` เข้า git (CI จะไม่ผ่าน) ค่าที่ GitHub ต้องมี (secrets และ variables ของ environment `production`) อยู่ใน `deploy/README.md` หัวข้อ "ขั้นที่ 4: ตั้งค่าการ deploy อัตโนมัติ"

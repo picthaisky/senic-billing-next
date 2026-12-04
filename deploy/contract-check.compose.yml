@@ -1,4 +1,4 @@
-# A throw-away stack for ops/contract-check.mjs, which sets PLATFORM_KEY and
+# A throw-away stack for deploy/contract-check.mjs, which sets PLATFORM_KEY and
 # PLATFORM_KEY_SHA256 for each run. Never a deployment: the passwords below are
 # fixed, nothing is published on the host, and the script removes it all.
 #
@@ -26,7 +26,7 @@ services:
       App__FrontendBaseUrl: http://localhost:8810
       PlatformIntegration__InternalPort: "8081"
       PlatformIntegration__AllowedNetworks__0: 172.31.246.11/32
-      PlatformIntegration__KeyHashes__0: ${PLATFORM_KEY_SHA256:?run ops/contract-check.mjs}
+      PlatformIntegration__KeyHashes__0: ${PLATFORM_KEY_SHA256:?run deploy/contract-check.mjs}
       PlatformIntegration__EnforceEntitlements: "true"
     networks:
       stack: { ipv4_address: 172.31.246.20 }
@@ -38,7 +38,7 @@ services:
     image: node:22-alpine
     volumes: ["../contracts:/contracts:ro"]
     environment:
-      PLATFORM_KEY: ${PLATFORM_KEY:?run ops/contract-check.mjs}
+      PLATFORM_KEY: ${PLATFORM_KEY:?run deploy/contract-check.mjs}
     entrypoint:
       - sh
       - -c

@@ -1,15 +1,21 @@
-version: '3.8'
-
-# Production stack for Senic Billing Next, deployed by Portainer.
-# Operator guide for this file: docs/operations-release-notes.md
+# Production stack for Senic Billing Next, deployed by Portainer from this Git repository
+# (Stacks → Add stack → Git Repository, compose path: deploy/docker-compose.yml).
+# Setup guide: deploy/README.md
 #
 # Values written as ${NAME} come from the stack's environment variables in Portainer (the
-# names and their meaning are in stack.env.example). ${NAME:?message} means the stack refuses
-# to deploy until that variable is set to a non-empty value.
+# names and their meaning are in deploy/stack.env.example). ${NAME:?message} means the stack
+# refuses to deploy until that variable is set to a non-empty value.
+#
+# The images are built and pushed by .github/workflows/deploy.yml.
 #
 # Published to the host: the two web applications, and the backend on the loopback address
-# only. PostgreSQL and MinIO are not published; docker-compose.admin.yml adds loopback-only
-# ports for administration when they are needed.
+# only. PostgreSQL and MinIO are not published; deploy/docker-compose.admin.yml adds
+# loopback-only ports for administration when they are needed.
+#
+# Unlike the other Senic stacks, every service has a fixed container_name (senic-db,
+# senic-backend, ...). Operator commands and the running containers depend on these names: do
+# not remove or change them. They also stop a second copy of this stack from starting on the
+# same host by mistake (for example one started without "-p <stack name>").
 #
 # Before the first deploy, create the network the Senic stacks share (once per host):
 #   docker network create --subnet 172.30.0.0/24 senic-internal
@@ -17,7 +23,7 @@ version: '3.8'
 # Limits for every container's own log (what `docker logs` shows). Without them Docker keeps
 # json-file logs without any limit, and a container that keeps restarting can fill the disk.
 # LOG_DRIVER: json-file or local. If the server sends its logs elsewhere, these options do
-# not fit its driver: read docs/operations-release-notes.md first.
+# not fit its driver: read deploy/README.md, "ขนาด log ของ container", first.
 x-logging: &logging
   driver: ${LOG_DRIVER:-json-file}
   options:
@@ -72,7 +78,7 @@ x-backup-environment: &backup-environment
   PGPORT: "5432"
   PGUSER: ${DB_USER:-postgres}
   PGDATABASE: ${DB_NAME:-senic_billing}
-  PGPASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the stack environment variables (docs/operations-release-notes.md)}
+  PGPASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the stack environment variables (deploy/README.md)}
 
 services:
   database:
@@ -82,11 +88,11 @@ services:
     environment:
       POSTGRES_USER: ${DB_USER:-postgres}
       # Used only when the data volume is created. Changing it later does NOT change the
-      # password of an existing database: follow docs/operations-release-notes.md, section 4.
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the stack environment variables (docs/operations-release-notes.md)}
+      # password of an existing database: deploy/README.md, "เปลี่ยนรหัสผ่านและกุญแจ".
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the stack environment variables (deploy/README.md)}
       POSTGRES_DB: ${DB_NAME:-senic_billing}
     # Not published to the host. Administration: `docker exec -it senic-db psql ...`, or
-    # docker-compose.admin.yml for a loopback-only port.
+    # deploy/docker-compose.admin.yml for a loopback-only port.
     volumes:
       - senic-pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -114,7 +120,7 @@ services:
 
   # Dumps the database every BACKUP_INTERVAL_HOURS and deletes dumps older than BACKUP_KEEP_DAYS.
   # The dumps are on this server; `backup-offsite` below copies them elsewhere once a
-  # destination is set. Restore and on-demand backups: docs/operations-release-notes.md.
+  # destination is set. Restore and on-demand backups: deploy/README.md, "สำรองและกู้คืนฐานข้อมูล".
   backup:
     <<: *backup
     container_name: senic-backup
@@ -167,14 +173,14 @@ services:
       RCLONE_CONFIG_STORAGE_TYPE: s3
       RCLONE_CONFIG_STORAGE_PROVIDER: Minio
       RCLONE_CONFIG_STORAGE_ENDPOINT: http://minio:9000
-      RCLONE_CONFIG_STORAGE_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in the stack environment variables (docs/operations-release-notes.md)}
-      RCLONE_CONFIG_STORAGE_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in the stack environment variables (docs/operations-release-notes.md)}
+      RCLONE_CONFIG_STORAGE_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in the stack environment variables (deploy/README.md)}
+      RCLONE_CONFIG_STORAGE_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in the stack environment variables (deploy/README.md)}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         set -eu
         if [ -z "$$BACKUP_S3_BUCKET" ]; then
-          echo "off-site copy is OFF: set BACKUP_S3_BUCKET (docs/operations-release-notes.md). Backups exist on this server only, and stored files have no copy."
+          echo "off-site copy is OFF: set BACKUP_S3_BUCKET (deploy/README.md). Backups exist on this server only, and stored files have no copy."
           while true; do sleep 3600; done
         fi
         dest="offsite:$$BACKUP_S3_BUCKET/$$BACKUP_S3_PREFIX"
@@ -209,8 +215,8 @@ services:
       start_period: 2m
 
   backend:
-    # One tag for all three images of a release: sha-<commit>, or latest.
-    image: ghcr.io/${GITHUB_REPOSITORY:?Set GITHUB_REPOSITORY (owner/repository, lowercase) in the stack environment variables}-backend:${IMAGE_TAG:-latest}
+    # One tag for all three images of a release: sha-<12 characters of the commit>, or latest.
+    image: ${IMAGE_REGISTRY:-ghcr.io/picthaisky}/senic-billing-next-backend:${IMAGE_TAG:-latest}
     container_name: senic-backend
     logging: *logging
     environment:
@@ -220,41 +226,43 @@ services:
       Database__Port: "5432"
       Database__Name: ${DB_NAME:-senic_billing}
       Database__Username: ${DB_USER:-postgres}
-      Database__Password: ${DB_PASSWORD:?Set DB_PASSWORD in the stack environment variables (docs/operations-release-notes.md)}
+      Database__Password: ${DB_PASSWORD:?Set DB_PASSWORD in the stack environment variables (deploy/README.md)}
       # Read only by images from before the operations release, so that IMAGE_TAG can still be
       # set back to one of them. This release and later ones ignore it and use the parts above.
       # An older image cannot connect if the password contains ";".
-      ConnectionStrings__DefaultConnection: "Host=database;Port=5432;Database=${DB_NAME:-senic_billing};Username=${DB_USER:-postgres};Password=${DB_PASSWORD:?Set DB_PASSWORD in the stack environment variables (docs/operations-release-notes.md)}"
+      ConnectionStrings__DefaultConnection: "Host=database;Port=5432;Database=${DB_NAME:-senic_billing};Username=${DB_USER:-postgres};Password=${DB_PASSWORD:?Set DB_PASSWORD in the stack environment variables (deploy/README.md)}"
       # Signing key for sign-ins: private, random, at least 32 characters. Changing it signs
       # everyone out.
-      JwtSettings__SecretKey: ${JWT_SECRET:?Set JWT_SECRET (32+ random characters) in the stack environment variables (docs/operations-release-notes.md)}
+      JwtSettings__SecretKey: ${JWT_SECRET:?Set JWT_SECRET (32+ random characters) in the stack environment variables (deploy/README.md)}
       JwtSettings__Issuer: ${JWT_ISSUER:-SenicBillingNext}
       JwtSettings__Audience: ${JWT_AUDIENCE:-SenicBillingNextClient}
       JwtSettings__ExpiryMinutes: ${JWT_EXPIRY:-480}
       # Optional, used once, then removed: see docs/security-release-notes.md.
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       Vapid__Subject: ${VAPID_SUBJECT:-mailto:admin@senic.co.th}
-      Vapid__PublicKey: ${VAPID_PUBLIC_KEY}
-      Vapid__PrivateKey: ${VAPID_PRIVATE_KEY}
-      Gemini__ApiKey: ${GEMINI_API_KEY}
+      # Optional (empty = that feature is off). Written with an empty default so that Compose
+      # does not warn about them.
+      Vapid__PublicKey: ${VAPID_PUBLIC_KEY:-}
+      Vapid__PrivateKey: ${VAPID_PRIVATE_KEY:-}
+      Gemini__ApiKey: ${GEMINI_API_KEY:-}
       Gemini__Model: ${GEMINI_MODEL:-gemini-2.5-flash}
       ETax__CertificatePath: ${ETAX_CERT_PATH:-}
       ETax__CertificatePassword: ${ETAX_CERT_PASSWORD:-}
-      Omise__PublicKey: ${OMISE_PUBLIC_KEY}
-      Omise__SecretKey: ${OMISE_SECRET_KEY}
+      Omise__PublicKey: ${OMISE_PUBLIC_KEY:-}
+      Omise__SecretKey: ${OMISE_SECRET_KEY:-}
       SmtpSettings__Host: ${SMTP_HOST:-smtp.gmail.com}
       SmtpSettings__Port: ${SMTP_PORT:-587}
-      SmtpSettings__Username: ${SMTP_USERNAME}
-      SmtpSettings__Password: ${SMTP_PASSWORD}
+      SmtpSettings__Username: ${SMTP_USERNAME:-}
+      SmtpSettings__Password: ${SMTP_PASSWORD:-}
       SmtpSettings__FromName: ${SMTP_FROM_NAME:-Senic Billing}
-      SmtpSettings__FromEmail: ${SMTP_FROM_EMAIL}
+      SmtpSettings__FromEmail: ${SMTP_FROM_EMAIL:-}
       Minio__Endpoint: minio:9000
-      Minio__AccessKey: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in the stack environment variables (docs/operations-release-notes.md)}
-      Minio__SecretKey: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in the stack environment variables (docs/operations-release-notes.md)}
+      Minio__AccessKey: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in the stack environment variables (deploy/README.md)}
+      Minio__SecretKey: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in the stack environment variables (deploy/README.md)}
       Minio__BucketName: ${MINIO_BUCKET_NAME:-senic-billing}
       App__FrontendBaseUrl: ${APP_FRONTEND_BASE_URL:-http://localhost:8810}
       App__AdminBaseUrl: ${APP_ADMIN_BASE_URL:-http://localhost:8811}
-      # senic-tenants-platform integration (see stack.env.example). With no key hash the
+      # senic-tenants-platform integration (see deploy/stack.env.example). With no key hash the
       # integration API is off; with ENFORCE=false the product enforces from its own plan fields.
       PlatformIntegration__InternalPort: ${PLATFORM_INTERNAL_PORT:-8081}
       PlatformIntegration__AllowedNetworks__0: ${PLATFORM_ALLOWED_NETWORK:-}
@@ -271,8 +279,8 @@ services:
     ports:
       # On the loopback address only: the two web applications below already proxy /api/ and
       # /hubs/ to the backend inside Docker. BACKEND_BIND exists for a reverse proxy that
-      # reaches this port from another machine or another Docker network. Check what the live
-      # proxy connects to BEFORE deploying: docs/operations-release-notes.md, section 3.
+      # reaches this port from another machine or another Docker network: deploy/README.md,
+      # "พอร์ตที่เปิดออก host".
       - "${BACKEND_BIND:-127.0.0.1}:${BACKEND_PORT:-8080}:8080"
     # The internal port (8081) is deliberately NOT published: only containers on the
     # senic-internal network can reach it, and the API itself checks address and key.
@@ -301,7 +309,7 @@ services:
           - senic-billing-api
 
   frontend:
-    image: ghcr.io/${GITHUB_REPOSITORY}-frontend:${IMAGE_TAG:-latest}
+    image: ${IMAGE_REGISTRY:-ghcr.io/picthaisky}/senic-billing-next-frontend:${IMAGE_TAG:-latest}
     container_name: senic-frontend
     logging: *logging
     ports:
@@ -314,7 +322,7 @@ services:
       - senic-network
 
   admin-frontend:
-    image: ghcr.io/${GITHUB_REPOSITORY}-admin-frontend:${IMAGE_TAG:-latest}
+    image: ${IMAGE_REGISTRY:-ghcr.io/picthaisky}/senic-billing-next-admin-frontend:${IMAGE_TAG:-latest}
     container_name: senic-admin-frontend
     logging: *logging
     ports:
@@ -335,10 +343,10 @@ services:
     environment:
       # Read at every start: MinIO, the setup job, the backend and the off-site copy always
       # get the same pair, so changing both variables and redeploying changes them together.
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in the stack environment variables (docs/operations-release-notes.md)}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD (8+ characters) in the stack environment variables (docs/operations-release-notes.md)}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in the stack environment variables (deploy/README.md)}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD (8+ characters) in the stack environment variables (deploy/README.md)}
     command: server /data --console-address ":9001"
-    # Not published to the host: only the backend talks to MinIO. docker-compose.admin.yml
+    # Not published to the host: only the backend talks to MinIO. deploy/docker-compose.admin.yml
     # adds loopback-only ports for the API and the console.
     volumes:
       - senic-minio-data:/data
@@ -365,8 +373,8 @@ services:
         condition: service_healthy
     restart: "no"
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in the stack environment variables (docs/operations-release-notes.md)}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in the stack environment variables (docs/operations-release-notes.md)}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in the stack environment variables (deploy/README.md)}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in the stack environment variables (deploy/README.md)}
       # The attachments bucket and the logo bucket of the application.
       SETUP_BUCKETS: ${MINIO_BUCKET_NAME:-senic-billing} senic-billing-logos
     entrypoint: ["/bin/sh", "-c"]
@@ -422,8 +430,18 @@ volumes:
   senic-db-backups:
 
 networks:
+  # This stack's own network. Its subnet is fixed so that it never collides with the ranges of
+  # the other Senic stacks on a shared host: senic-internal 172.30.0.0/24, POS 172.30.1.0/24,
+  # the tenants platform 172.30.2.0/24, Accounting 172.30.3.0/24. A stack that existed before
+  # this setting keeps its old network until that network is recreated:
+  # deploy/README.md, "ย้ายจากรูปแบบเดิม (ทำครั้งเดียว)".
+  # The backend has no setting that trusts X-Forwarded-For from a network, so nothing else
+  # depends on this range today.
   senic-network:
     driver: bridge
+    ipam:
+      config:
+        - subnet: ${STACK_SUBNET:-172.30.4.0/24}
   # Shared with senic-tenants-platform and the other products. Create it once, before the
   # first deploy:  docker network create --subnet 172.30.0.0/24 senic-internal
   senic-internal:

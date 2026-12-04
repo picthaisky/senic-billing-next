@@ -13,7 +13,7 @@ Check this checkout against its copy (needs Docker; builds the API, starts it
 on an empty database in a throw-away stack, and removes it afterwards):
 
 ```bash
-node ops/contract-check.mjs
+node deploy/contract-check.mjs
 ```
 
 CI runs the same command on every pull request and before every release.

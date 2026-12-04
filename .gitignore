@@ -24,7 +24,7 @@ obj/
 
 # Environment Variables
 # Every environment file and every copy of one (stack.env.local, stack.env.old, prod.env,
-# ...). Only the templates that end in .example are kept.
+# ...), in any folder (deploy/stack.env too). Only the templates that end in .example are kept.
 .env
 .env.*
 *.env
@@ -63,7 +63,7 @@ Thumbs.db
 
 # Docker (the .dockerignore files are tracked: they keep build output and local
 # settings out of the images)
-!docker-compose.yml
+!deploy/docker-compose.yml
 !backend/Dockerfile
 !frontend/Dockerfile
 !frontend/nginx.conf

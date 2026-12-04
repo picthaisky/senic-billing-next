@@ -368,7 +368,7 @@ public class SecurityReleaseAccessTests
         }
         Assert.Contains("var secretKey = jwtSettings[\"SecretKey\"]!;", File.ReadAllText(Path.Combine(api, "Program.cs")));
 
-        var placeholder = File.ReadLines(Path.Combine(root, "stack.env.example"))
+        var placeholder = File.ReadLines(Path.Combine(root, "deploy", "stack.env.example"))
             .Single(l => l.StartsWith("JWT_SECRET=", StringComparison.Ordinal))["JWT_SECRET=".Length..];
         Assert.NotEqual(JwtKeyProblem.None, JwtSigningKey.Check(placeholder));
     }
@@ -493,7 +493,7 @@ public class SecurityReleaseAccessTests
     internal static string RepositoryRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "stack.env.example")))
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "deploy", "stack.env.example")))
             directory = directory.Parent;
         return directory?.FullName ?? throw new InvalidOperationException("The repository root was not found.");
     }

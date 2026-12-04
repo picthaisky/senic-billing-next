@@ -35,12 +35,17 @@ senic-billing-next/
 │   │   └── services/                     # Admin API Clients
 │   └── Dockerfile                        # Multi-stage Docker build สำหรับ Admin Frontend
 │
-├── .github/workflows/ci-cd.yml           # GitHub Actions (CI/CD Pipeline)
-├── ops/                                  # ตรวจสอบไฟล์ Stack และขั้นตอน Deploy ของ CI
-├── docker-compose.yml                    # Portainer Deployment Stack (Services, Database, MinIO, Backups)
-├── docker-compose.admin.yml              # (ทางเลือก) เปิดพอร์ต Database/MinIO เฉพาะ 127.0.0.1 สำหรับงานดูแลระบบ
-├── stack.env.example                     # แม่แบบ Environment Variables (ไม่มีค่าลับ)
-└── (stack.env)                           # ไฟล์ส่วนตัวสำหรับรันในเครื่องเท่านั้น — ไม่อยู่ใน git (CI ตรวจ) ค่าจริงของ Production อยู่ใน Environment Variables ของ Stack ใน Portainer ดู `docs/operations-release-notes.md`
+├── .github/workflows/
+│   ├── ci.yml                            # ตรวจทุก pull request (backend, frontends, contract, ไฟล์ deploy, migrations)
+│   ├── deploy.yml                        # push เข้า main: ci.yml → build images ขึ้น GHCR → deploy ผ่าน Portainer → รอเวอร์ชันใหม่
+│   └── portainer-stack.yml               # สร้าง Portainer Git stack ครั้งแรก (กดเอง)
+│
+└── deploy/                               # ทุกอย่างของการ deploy — คู่มือผู้ดูแลระบบ: deploy/README.md
+    ├── docker-compose.yml                # Portainer Git stack (Services, Database, MinIO, Backups)
+    ├── docker-compose.admin.yml          # (ทางเลือก) เปิดพอร์ต Database/MinIO เฉพาะ 127.0.0.1 สำหรับงานดูแลระบบ
+    ├── stack.env.example                 # แม่แบบ Environment Variables (ไม่มีค่าลับ); ค่าจริงอยู่ใน Environment Variables ของ Stack ใน Portainer
+    ├── portainer.mjs                     # create / preflight / deploy / wait-healthy ที่ workflow เรียก
+    └── *.test.mjs, check-*.mjs           # ตรวจไฟล์ deploy (node --test deploy/*.test.mjs), ไฟล์ที่ห้าม track, กติกา migration
 ```
 
 ---
@@ -199,7 +204,7 @@ API สำหรับให้ **senic-tenants-platform** (ระบบกล�
 **การเข้าถึง (4 ชั้น):** (1) nginx ของทั้งสอง Frontend ตอบ 404 ให้ `/internal/` (2) Backend ตอบเฉพาะบน Internal Port (ค่าเริ่มต้น 8081 ซึ่งไม่ publish ออก host; บนพอร์ตนี้มีแค่ API นี้กับ `/health`) (3) ที่อยู่ผู้เรียก (TCP peer จริง ไม่ดู `X-Forwarded-For`) ต้องอยู่ใน `AllowedNetworks` (4) Header `X-Platform-Key` ต้องตรงกับ SHA-256 hash ที่ตั้งไว้ — ข้อ 2–3 ตอบ 404, ข้อ 4 ตอบ 401 ถ้าไม่ได้ตั้ง hash ไว้เลย API นี้ปิด (404 ทั้งหมด)
 ทุกการเขียนถูกบันทึกลง `AuditLogs` โดยชื่อผู้ใช้เป็น `platform:<X-Platform-Actor>`
 
-**การตั้งค่า (`PlatformIntegration`, ดู `stack.env.example`):**
+**การตั้งค่า (`PlatformIntegration`, ดู `deploy/stack.env.example`):**
 
 | Key | ค่าเริ่มต้น | ความหมาย |
 |-----|-------------|----------|
@@ -213,13 +218,13 @@ API สำหรับให้ **senic-tenants-platform** (ระบบกล�
 การตัดสินว่า Tenant "ใช้งานได้หรือไม่ และมีโควต้าเท่าไร" อยู่ที่เดียวคือ `IEntitlementService` (`SenicBilling.Infrastructure/Entitlements`) — หน้า Login, การสร้างเอกสาร, การเพิ่มผู้ใช้, LINE webhook และ Background Workers เรียกผ่าน service นี้ทั้งหมด
 Tenant เจ้าของแพลตฟอร์ม (`00000000-0000-0000-0000-000000000001`) ไม่ถูกเปิดเผยผ่าน API นี้ และใช้ฟิลด์เดิมเสมอ
 
-**Deploy:** ใน `docker-compose.yml` backend เข้าร่วม external network `senic-internal` ด้วย alias `senic-billing-api` (platform เรียก `http://senic-billing-api:8081`); พอร์ต 8081 ไม่ถูก publish ออก host
+**Deploy:** ใน `deploy/docker-compose.yml` backend เข้าร่วม external network `senic-internal` ด้วย alias `senic-billing-api` (platform เรียก `http://senic-billing-api:8081`); พอร์ต 8081 ไม่ถูก publish ออก host
 
 > ⚠️ **ก่อน merge เข้า `main` ครั้งแรกหลังมีการเปลี่ยนแปลงนี้:** สร้าง network บน Portainer host ก่อน (ครั้งเดียวต่อ host, subnet เดียวกับที่ `senic-tenants-platform/deploy/docker-compose.yml` ใช้)
 > ```
 > docker network create --subnet 172.30.0.0/24 senic-internal
 > ```
-> เพราะ job `deploy` ใน `.github/workflows/ci-cd.yml` ยิง Portainer webhook ทุกครั้งที่ push เข้า `main` — ถ้ายังไม่มี network นี้ `docker compose` จะหยุดด้วย "network senic-internal declared as external, but could not be found" และ image ใหม่จะไม่ถูก deploy (แม้ `EnforceEntitlements=false`)
+> เพราะ job `deploy` ใน `.github/workflows/deploy.yml` redeploy stack ทุกครั้งที่ push เข้า `main` (เมื่อตั้งค่าการเชื่อม Portainer แล้ว; ดู `deploy/README.md`) — ถ้ายังไม่มี network นี้ `docker compose` จะหยุดด้วย "network senic-internal declared as external, but could not be found" และ image ใหม่จะไม่ถูก deploy (แม้ `EnforceEntitlements=false`)
 
 **ประกาศจาก platform (`supportsAnnouncements: true`):** เก็บในตาราง `PlatformAnnouncements` เดียวกับประกาศของ Super Admin แยกด้วยคอลัมน์ `Source` (`Local` = สร้างในหน้า Super Admin ของ Billing ซึ่งรวมทุกแถวที่มีอยู่ก่อน migration `AddPlatformAnnouncementSourceAndAudience`, `Platform` = ส่งมาจาก platform) พร้อม `PlatformVersion`, `AudiencePlanCodes` และ `AudienceTenantIds`
 

@@ -1,14 +1,14 @@
 # Optional, for administration only. Adds host ports for PostgreSQL and MinIO that listen on
 # the loopback address of the server and nowhere else. Use it together with the main file:
 #
-#   docker compose -f docker-compose.yml -f docker-compose.admin.yml up -d
+#   docker compose -p <stack name> -f deploy/docker-compose.yml -f deploy/docker-compose.admin.yml up -d
 #
-# (Portainer: add this file under "Additional paths" of the stack.)
+# (Portainer: add deploy/docker-compose.admin.yml under "Additional paths" of the stack.)
 #
 # From another machine, reach these ports through an SSH tunnel, for example:
 #   ssh -L 5432:127.0.0.1:5432 user@server
 # Remove this file from the stack again when the work is done.
-# See docs/operations-release-notes.md, "Administration access" (section 9).
+# See deploy/README.md, "เข้าฐานข้อมูลและ MinIO เพื่อดูแลระบบ".
 
 services:
   database:
